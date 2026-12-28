@@ -74,3 +74,17 @@ Service worker (OPTIONAL, M5 stretch)← McMaster-style ~7 ms repeat loads
 Video backgrounds · carousels · chat widgets · animation libraries · web fonts beyond one file · client-side routers for first paint · marketing pixels · any byte the user didn't ask for.
 
 **Expected outcome:** ~30 KB HTML + ~40 KB JS + one ~50 KB hero → **sub-1.5 s LCP on Slow 4G**, near-instant repeat visits — the mcmaster.com feel, built with Next.js conventions.
+
+
+## 9. Availability freshness versus booking correctness
+
+The 30-second slot freshness target in §2 is a presentation/performance target, not a guarantee that a displayed slot remains available until submission.
+
+- Public availability may be cached or revalidated for up to 30 seconds to keep the booking page responsive on slow mobile networks.
+- Every booking submission must perform an authoritative availability recheck inside the database transaction immediately before committing the reservation and all table assignments.
+- The database overlap constraint is the final concurrency safeguard. If another guest wins the race, return a concise “this slot was just taken” response and refresh the affected availability.
+- Invalidate or revalidate the relevant availability cache after reservation creation, staff confirmation, cancellation, expiry, seating, completion, no-show, table changes, operating-hours changes, and closures.
+- Do not allow cached availability, optimistic UI, or a delayed expiry worker to decide whether a booking can commit. Expired pending requests must be treated as inactive by the authoritative query even if background cleanup is late.
+- Keep the user-facing response lightweight: preserve the single-submit flow, avoid extra client-side fetch waterfalls, and show a recoverable message when the transaction rejects a now-unavailable slot.
+
+These correctness checks do not change the performance budgets in §1; they define the safe boundary for cached data.
