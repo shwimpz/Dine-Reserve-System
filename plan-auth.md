@@ -58,3 +58,18 @@ Sign-out deletes the DB session row → **instantly revocable** (fire someone, o
 - `signIn` hook = the allowlist check (one small function).
 - Effort: ~1 file of config + allowlist hook + route guard ≈ **half a day**.
 - Slots into **M0/M1** (admin needs it from the start).
+
+
+## 6. Application authorization model
+
+This section clarifies the allowlist and role checks described above. Better Auth authenticates a person and manages identity/session records; it is not the application's complete staff authorization database.
+
+- Maintain a `staff_users` domain table linked to the Better Auth user ID. Store the application role (`owner` or `staff`), active/disabled status, and staff-specific metadata there.
+- After Google OAuth identity verification, allow sign-in only when the verified identity maps to an active staff record. Do not rely solely on an email string in a loosely defined `staff` table.
+- Resolve the current Better Auth session on the server, then load the corresponding active `staff_users` record before authorizing protected operations.
+- Enforce role permissions in every server action, route handler, and other server-side mutation. Middleware/route guards improve navigation UX but are not a security boundary by themselves.
+- `owner` may manage staff, operating hours, closures, tables, and restaurant configuration. `staff` may manage reservations within the permitted workflow. Keep the permission matrix explicit and test denied actions.
+- Disabling a staff record must block subsequent privileged requests even if a session cookie still exists. Revoke active sessions as part of offboarding where supported.
+- Record staff actor, action, target, and timestamp in `audit_log` for sensitive mutations. Never log OAuth tokens, session tokens, or secrets.
+
+The exact schema and reservation transaction rules are in [plan-database.md](plan-database.md).
