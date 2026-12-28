@@ -115,3 +115,29 @@ Custom domain optional (~$10/yr); `*.vercel.app` works from day one.
 | **M6** | Launch | Concurrency test on booking race, README + handover docs |
 
 Auth details → [plan-auth.md](plan-auth.md) · Database details → [plan-database.md](plan-database.md) · Performance details → [plan-performance.md](plan-performance.md)
+
+
+## 7. Reservation architecture clarifications
+
+This section supersedes any conflicting reservation details in earlier sections and aligns the master plan with `docs/recommended-architecture-fixes.md`.
+
+### Reservation lifecycle and confirmation
+
+- A guest submission creates a `pending` request. Staff must manually confirm it; sending the guest an acknowledgement is not confirmation.
+- Pending requests expire **30 minutes after creation** unless staff confirms them. Store a server-generated `expires_at`; do not trust a client-provided expiry.
+- Lifecycle: `pending → confirmed → seated → completed`. Terminal alternatives are `cancelled`, `no_show`, and `expired`. Define permitted transitions in the service layer and audit staff-triggered transitions.
+- The expiry worker is a cleanup mechanism, not the source of truth: availability and confirmation transactions must treat a pending request whose expiry has passed as inactive even if the worker is delayed.
+- Send a request-received email for pending requests and a separate confirmation email only after staff confirmation. Use a durable outbox/retry mechanism so transient email failures do not lose notifications.
+
+### Table assignment and overlap safety
+
+- A reservation may occupy one or more physical tables. Model this with a `reservation_tables` join table rather than a single `table_id` on `reservations`.
+- Each assigned table must be protected against overlapping occupied intervals. Use a database-enforced exclusion constraint on a stored half-open time range (`[start, end)`) per table; adjacent reservations are therefore allowed.
+- A booking transaction must recheck availability and write all table assignments atomically. Lock candidate table rows in deterministic order to reduce deadlocks. Cached slot results are advisory only.
+- `pending`, `confirmed`, and `seated` reservations occupy tables while their effective occupancy interval is active. Cancellation, expiry, completion, and no-show handling must release or close assignments according to the defined business rules.
+
+### Operational controls
+
+- Keep Better Auth responsible for identity and sessions; keep application authorization (active staff status and `owner`/`staff` role) in the application's `staff_users` table.
+- Store encrypted database backups outside the source repository, retain 30 days, and verify recovery with a scheduled restore test. Do not place production dumps or encryption keys in Git.
+- Detailed constraints, indexes, lifecycle rules, and acceptance tests are specified in [plan-database.md](plan-database.md) and [docs/recommended-architecture-fixes.md](docs/recommended-architecture-fixes.md).
