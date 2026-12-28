@@ -204,3 +204,66 @@ These are technical choices, not unresolved product decisions:
 - Choose the scheduled worker and retry policy for expiry and transactional email outbox processing.
 - Define table-combination selection (minimum excess capacity, preferred sections, deterministic tie-breaking).
 - Define restore objectives and access controls for backup encryption keys.
+
+
+## 10. Traceability: which existing repository documents this proposal improves
+
+This section maps each proposal item to the current source documents and exact sections reviewed. It explains what is being clarified, corrected, or extended. The intent is to update the existing project plan coherently—not silently replace decisions in unrelated documents.
+
+### A. Master plan — `plan.md`
+
+| Existing location | What it currently says | Improvement proposed here |
+|---|---|---|
+| **§1 Scope** | Public users browse availability and book; confirmation is by email. | Clarify that a successful public submission creates a pending request, not a confirmed booking. Staff must confirm it within 30 minutes; guest emails distinguish acknowledgement from confirmation. |
+| **§3 Architecture → Domain model** | Lists `reservations` and the lifecycle `pending → confirmed → seated → completed`; cancellation/no-show branches are included. | Add the `expired` state, define the meaning of each state, add `expires_at`, and introduce `reservation_tables` so one reservation can use multiple physical tables. |
+| **§3 Architecture → Availability engine** | Fetches active `pending/confirmed/seated` reservations and subtracts occupied seats/tables. | Define pending expiry semantics, ensure overdue pending requests stop blocking availability, and calculate occupancy across every assigned table. Keep the server-side availability check authoritative. |
+| **§3 Architecture → Double-booking prevention** | Locks a target table row and relies on a partial unique index over `(table_id, starts_at)` for pending/confirmed. | Replace exact-start-only protection with interval-overlap protection per physical table. Include seated occupancy; handle multi-table assignment in one transaction; define adjacent-slot behavior and race tests. |
+| **§4 Considerations → Backups** | Nightly `pg_dump` through GitHub Actions to a private repository. | Move production dumps out of source control to encrypted private object storage; retain for 30 days; document restore tests and privacy implications. |
+| **§6 Milestones** | M1 data/auth; M2 public booking; M3 admin; M5 hardening/backups; M6 concurrency test. | Add explicit implementation tasks and exit criteria for multi-table assignments, staff confirmation, 30-minute expiry, overlap constraints, email retries, and verified backup restoration. |
+
+### B. Database plan — `plan-database.md`
+
+| Existing location | What it currently says | Improvement proposed here |
+|---|---|---|
+| **§1 Security → Data protection → Backups** | Nightly dump to a private repo or R2. | Make encrypted object storage the selected approach; exclude Git repositories; set the approved 30-day retention and monthly restore test. |
+| **§2 Optimization → Schema & indexes** | Active-window index; unique `(table_id, starts_at)` partial index for pending/confirmed. | Explain why exact start-time uniqueness does not stop partial overlaps. Replace it with database-enforced interval exclusion for active table occupancy, including seated reservations; support multiple assignment rows. |
+| **§2 Optimization → Availability engine** | One indexed query for active bookings; slot computation in TypeScript. | Preserve the one-query/server-first principle while applying the same lifecycle and expiry rules to availability. Ensure all table assignments are considered. |
+| **§2 Optimization → Concurrency** | Lock target table row, then insert; parallel-attempt integration test. | Lock candidate table rows in deterministic order, insert reservation and all assignments atomically, and add tests for overlapping intervals, different table combinations, and confirmation/expiry races. |
+| **§0 Free-tier facts / §1 Security → Connections & credentials** | Neon free-tier assumptions, separate migrator/app roles, pooled runtime connection. | No replacement proposed. Add a migration preflight to verify that the chosen Neon project/role supports `btree_gist` if the exclusion-constraint design is adopted. |
+
+### C. Authentication plan — `plan-auth.md`
+
+| Existing location | What it currently says | Improvement proposed here |
+|---|---|---|
+| **§2 Sign-in flow** | Checks verified Google email against a staff allowlist; Better Auth stores identity and session. | Keep Better Auth as identity/session authority, but make the application staff record the canonical source for role and active status. |
+| **§3 Security checklist → Deny by default** | Only emails in the `staff` table are allowed. | Specify the relationship between the Better Auth user and `staff_users` using a unique user ID foreign key; do not auto-provision arbitrary Google accounts. |
+| **§3 Security checklist → Defense in depth** | Route guard plus `getSession()` in every admin server action. | Retain this and explicitly require active staff membership and role verification in every protected server-side operation. Middleware alone is never authorization. |
+| **§3 Security checklist → Roles** | Owner manages staff/hours/config; staff manages reservations. | Add a clear permission matrix and include confirm, seat, complete, cancel, and no-show actions. |
+| **§5 Implementation notes** | Describes Better Auth tables and a sign-in allowlist hook. | Clarify that Better Auth tables remain library-managed while `staff_users` is an application authorization table. |
+
+### D. Performance plan — `plan-performance.md`
+
+No performance budget or rendering strategy is being changed by this proposal. The current document's targets and techniques remain in place.
+
+| Existing location | Relationship to this proposal |
+|---|---|
+| **§2 Rendering → Slots/availability freshness** | The stated ≤30-second freshness is a display/cache target, not permission to accept stale inventory. Booking submission must always re-check availability in the database transaction. |
+| **§3 Caching ladder** | Keep the existing caching strategy, but do not treat cached availability as authoritative when committing a booking. |
+| **§5 Making the network shorter** | Keep the existing Singapore Vercel/Neon region strategy. The proposed transaction and multi-table assignment must remain server-side. |
+| **§7 Enforcement & monitoring** | Existing Lighthouse and size budgets remain unchanged; this proposal adds database/concurrency/expiry tests, not new frontend performance targets. |
+
+### E. README — `README.md`
+
+The current README contains only a title and a placeholder sentence. It does not yet document setup, architecture, environment variables, migrations, local development, testing, deployment, or operations. This proposal does not rewrite the README, but the project should replace the placeholder with a proper developer handover once implementation begins. The final README should link to `plan.md`, `plan-auth.md`, `plan-database.md`, `plan-performance.md`, and this architecture decision document.
+
+### F. Consistency edits required when the proposal is implemented
+
+The proposal identifies related source-plan wording that should be updated together in a follow-up documentation change:
+
+1. In `plan.md`, change the public booking description from email confirmation alone to a pending request awaiting staff confirmation.
+2. In `plan.md` and `plan-database.md`, replace the single-table reservation assumption and exact-start unique index with the multi-table assignment/interval-occupancy design.
+3. In `plan-database.md`, replace the private-repository backup destination with encrypted object storage and the 30-day retention policy.
+4. In `plan-auth.md`, reconcile references to a generic `staff` allowlist/table with the canonical `staff_users` relationship to Better Auth users.
+5. Keep `plan-performance.md` performance targets unchanged, but explicitly state in its availability caching section that cache freshness never bypasses transactional server-side availability validation.
+
+These are documentation alignment tasks for implementation planning. The current PR proposal file is an explanatory supplement; it does not yet edit those five original files.
