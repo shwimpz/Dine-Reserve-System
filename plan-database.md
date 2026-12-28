@@ -68,3 +68,73 @@ CREATE UNIQUE INDEX idx_res_slot_claim              -- last line of defense vs d
 - **Security** = roles + parameterization + auth-gated paths + audit — not cleverness.
 - **Optimization** = one partial index + DB-enforced booking races + logic in testable TS.
 - Costs $0 on the free tier.
+
+
+## 4. Reservation integrity and lifecycle (authoritative design)
+
+This section supersedes the earlier single-table reservation index and locking proposal in §2. A unique key on `(table_id, starts_at)` only prevents identical start times; it does **not** prevent overlapping reservations.
+
+### Logical schema additions and responsibilities
+
+- `reservations`: guest/request data, party size, status, UTC `starts_at`/`ends_at`, Manila `local_date`, server-generated `created_at` and `expires_at`, plus lifecycle timestamps as needed.
+- `reservation_tables`: one row per assigned physical table, with `reservation_id`, `table_id`, and a stored occupied time range. This supports assigning multiple tables to one reservation and lets PostgreSQL enforce overlap rules without a cross-table subquery.
+- `staff_users`: Better Auth user reference, role (`owner` or `staff`), active/disabled state, and any staff-specific metadata. Do not treat the Better Auth identity table as the authorization allowlist.
+- Keep `operating_hours`, `closures`, `tables`, `restaurant_config`, and `audit_log` as distinct domain tables. Better Auth continues to manage its own identity/session/account tables.
+
+### Prevent overlapping table assignments in PostgreSQL
+
+Enable `btree_gist` where supported by the Neon project and migration role, then use a GiST exclusion constraint on the assignment table. The key invariant is: a physical table cannot have two active assignments whose occupied ranges overlap.
+
+Illustrative migration pattern (adapt names and active-status strategy to the final schema):
+
+```sql
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+ALTER TABLE reservation_tables
+  ADD COLUMN occupied_during tstzrange NOT NULL;
+
+ALTER TABLE reservation_tables
+  ADD CONSTRAINT reservation_tables_no_overlap
+  EXCLUDE USING gist (
+    table_id WITH =,
+    occupied_during WITH &&
+  );
+```
+
+Use half-open ranges (`[)`) when constructing `occupied_during`, so one booking ending at 19:00 does not conflict with another beginning at 19:00. The assignment range must reflect the full operational occupancy buffer, not merely the guest-facing start time. Confirm that the required extension and constraint can be created by the configured Neon migration role before relying on this design.
+
+### Transaction and lifecycle rules
+
+1. Calculate candidate table combinations for the requested party size.
+2. Begin a transaction and lock candidate table rows in a stable, deterministic order.
+3. Recheck closures, operating hours, active reservations, and table capacity inside the transaction.
+4. Insert the reservation and every required `reservation_tables` row atomically. Let the exclusion constraint arbitrate any remaining race; translate a conflict into a clear “slot just taken” response.
+5. A reservation is `pending` until a staff member confirms it. Set `expires_at = created_at + interval '30 minutes'` on the server.
+6. Expiry processing uses a conditional update (for example, only transition rows still `pending` and already expired) so it cannot overwrite a concurrent staff confirmation. Availability must ignore expired pending requests even before the cleanup worker runs.
+7. Cancellation, expiry, completion, and no-show transitions must close or remove the corresponding active table assignments in the same transaction. `seated` reservations continue to occupy their assigned tables.
+
+Use the status set `pending`, `confirmed`, `seated`, `completed`, `cancelled`, `no_show`, and `expired`. Enforce valid transitions in server-side domain logic and record staff actions in `audit_log`.
+
+### Indexes to retain or revise
+
+- Retain an active reservation lookup index suitable for `local_date`, start/end filtering, and status filtering, but verify its usefulness with `EXPLAIN ANALYZE` against the actual query.
+- Remove the obsolete unique `reservations(table_id, starts_at)` index from the proposed design once `reservation_tables` and the exclusion constraint are in place.
+- Add indexes for `reservation_tables.reservation_id` and `reservation_tables.table_id` as required by foreign-key joins and assignment cleanup. The GiST exclusion constraint supplies its own supporting index.
+- Keep a unique normalized email index on `staff_users` if email is stored there; if staff rows reference Better Auth user IDs, make that reference unique as appropriate.
+
+### Notifications and backup recovery
+
+- Persist notification intent in an outbox table in the same transaction as the reservation state change. A worker sends pending acknowledgement and post-confirmation email separately, retries transient failures, and records delivery attempts.
+- Run encrypted nightly logical backups to private object storage outside GitHub (Cloudflare R2 is a possible destination). Retain 30 days, restrict access, keep encryption keys separately, and test restoration at least monthly. Define recovery-point and recovery-time objectives before launch.
+- Do not commit database dumps, guest PII, backup credentials, or encryption keys to this repository.
+
+### Required database tests
+
+- Two concurrent overlapping assignments for the same physical table cannot both commit.
+- Adjacent half-open ranges can both commit.
+- One reservation can atomically claim multiple tables.
+- `seated` reservations remain unavailable.
+- Expired pending requests stop blocking availability even when the expiry worker has not yet run.
+- A staff confirmation racing with expiry has exactly one valid outcome.
+- Cancellation/expiry/completion/no-show releases or closes every associated assignment.
+- Failed email delivery is retried without duplicating the reservation or state transition.
