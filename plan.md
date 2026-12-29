@@ -1,9 +1,9 @@
 # Dine Reserve System — Master Plan
 
 > Single-restaurant online reservation system. Public booking page + staff admin dashboard.
-> Deployed publicly on free tiers. Performance target: mcmaster.com-class speed on low-bandwidth connections.
+> Target a low-cost demonstration deployment; confirm eligible production hosting. Performance target: mcmaster.com-class speed on low-bandwidth connections.
 
-**Date:** 16 December 2026 · **Status:** Planning complete, ready for M0
+**Date:** 16 December 2026 · **Status:** Planning — technology stack proposal pending team review
 
 ---
 
@@ -12,19 +12,21 @@
 - **Single restaurant** (one venue, one config), not multi-tenant.
 - **Public users:** browse availability and book a table — no accounts, confirmation by email.
 - **Staff users:** sign in with Google, manage reservations, tables, operating hours, closures.
-- **$0/month infrastructure** — free tiers only, upgrade path documented but not required.
+- **Low-cost infrastructure** — free-tier development/demo target where eligible; validate provider limits and commercial-use terms before launch.
 
 ## 2. Tech stack
 
+The [formal technology stack and application architecture proposal](docs/technology-stack.md) expands this inventory into frontend/backend responsibilities, module boundaries, page routes, HTTP endpoints and selection rationale. Review it before M0; it is not an implementation or approval record.
+
 | Layer | Choice | Why |
 |---|---|---|
-| App | **Next.js 15 (App Router) + TypeScript (strict)** | One codebase, one deploy, server actions instead of a separate API |
+| App | **Next.js (App Router) + React + TypeScript (strict)** | One codebase, one deploy; server actions + targeted route handlers. Select a supported stable/LTS major at M0. |
 | DB | **Neon Postgres (free) + Drizzle ORM** | Serverless driver, type-safe queries, migrations in git |
 | UI | **Tailwind CSS + shadcn/ui** | Fast, professional defaults, tiny purged CSS |
 | Auth | **Better Auth + Google OAuth only** | See [plan-auth.md](plan-auth.md) |
 | Email | **Resend (free, 3k/mo)** | Confirmations, cancellations, admin alerts |
 | Rate limit | **Upstash Redis (free)** | Auth/booking spam protection |
-| Hosting | **Vercel (free)** | Auto deploy from GitHub, HTTPS, preview URLs per PR |
+| Hosting | **Vercel (eligible plan)** | Auto deploy from GitHub, HTTPS, preview URLs per PR |
 | Errors | **Sentry (free tier)** | Prod error tracking |
 | Package mgr | **pnpm** | Fast, strict `node_modules`, single lockfile |
 | Lint/format | **Biome** | One tool instead of ESLint + Prettier |
@@ -88,15 +90,15 @@ Browser ── public booking pages (SSR/SSG, SEO)
 - **Mobile-first + a11y:** most bookings happen on a phone, one-handed.
 - **Idempotency:** booking-link confirm clicks must not create duplicates.
 
-## 5. Deployment topology (all free)
+## 5. Deployment topology (proposed; validate plan eligibility)
 
 | Service | Purpose | Notes |
 |---|---|---|
 | GitHub | Source + CI | Push = deploy trigger |
 | Vercel | App hosting | Function region **`sin1` (Singapore)** — nearest to Manila |
 | Neon | Postgres | Region **Singapore**; branches for dev; pooled connection string for runtime |
-| Resend | Email | Staff emails as test users initially |
-| Upstash | Rate limiting | Free tier |
+| Resend | Email | Verify sending domain and delivery settings before production |
+| Upstash | Rate limiting | Verify quotas; QStash proposed for signed recurring expiry/outbox jobs |
 | Sentry | Error tracking | Free tier |
 | Google Cloud | OAuth client | See [plan-auth.md](plan-auth.md) |
 
@@ -114,7 +116,7 @@ Custom domain optional (~$10/yr); `*.vercel.app` works from day one.
 | **M5** | Hardening | Rate limits, Sentry, audit log, backup job, e2e test (perf budgets already live since M0) |
 | **M6** | Launch | Concurrency test on booking race, README + handover docs |
 
-Auth details → [plan-auth.md](plan-auth.md) · Database details → [plan-database.md](plan-database.md) · Performance details → [plan-performance.md](plan-performance.md)
+Architecture and route details → [docs/technology-stack.md](docs/technology-stack.md) · Auth details → [plan-auth.md](plan-auth.md) · Database details → [plan-database.md](plan-database.md) · Performance details → [plan-performance.md](plan-performance.md)
 
 
 ## 7. Reservation architecture clarifications
