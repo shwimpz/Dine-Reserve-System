@@ -37,6 +37,7 @@ The repository currently contains the planning and architecture documents:
 - [Technology stack and architecture](docs/technology-stack.md) — background, objectives, application structure, routes, endpoints, and technology selection rationale.
 - [Master plan](plan.md) — scope, stack, architecture, lifecycle, and delivery milestones.
 - [Database plan](plan-database.md) — schema, security, transaction integrity, indexes, and backup strategy.
+- [PostgreSQL btree_gist integration](docs/btree-gist-integration.md) — why the extension is needed, overlap examples, Neon/Drizzle setup, proposed SQL migration, lifecycle and concurrency tests; includes a [rollback-only SQL demonstration](docs/examples/btree-gist-demo.sql).
 - [Authentication plan](plan-auth.md) — Google OAuth, staff authorization, roles, and session security.
 - [Performance plan](plan-performance.md) — low-bandwidth performance budgets, rendering, caching, and availability correctness.
 - [Recommended architecture fixes](docs/recommended-architecture-fixes.md) — consolidated design decisions, implementation order, and acceptance criteria.
@@ -48,12 +49,12 @@ The repository currently contains the planning and architecture documents:
 - Staff manually confirm reservation requests.
 - Pending requests expire after 30 minutes unless confirmed.
 - A reservation may require multiple physical tables.
-- PostgreSQL transaction checks and overlap constraints protect against double-booking.
+- PostgreSQL transaction checks and a proposed GiST exclusion constraint prevent overlapping unreleased assignments for the same physical table; `btree_gist` enables equality comparison of table IDs within the GiST constraint.
 - Encrypted backups are stored outside the source repository with 30-day retention.
 
 ## Status
 
-The repository is in the planning/architecture stage. Implementation should follow the milestones in [plan.md](plan.md) after the proposed technology stack is reviewed. Confirm a supported framework version, hosting eligibility and recurring-job limits before scaffolding or commercial launch. Before production launch, validate the Neon extension and migration permissions required by the table-overlap constraint, define backup recovery objectives, and exercise the concurrency and restore tests.
+The repository is in the planning/architecture stage. Implementation should follow the milestones in [plan.md](plan.md) after the proposed technology stack is reviewed. Confirm a supported framework version, hosting eligibility and recurring-job limits before scaffolding or commercial launch. Neon documents support for `btree_gist`; before production launch, validate extension availability and migration permissions in the selected project, define backup recovery objectives, and exercise the concurrency and restore tests.
 
 ## Security
 
