@@ -91,7 +91,7 @@ The browser never receives database credentials, OAuth client secrets or email A
 
 ## 4. Database and authentication architecture
 
-Logical model (see [database plan](../plan-database.md) for constraints and migrations):
+Logical model (see [database plan](../plan-database.md) for constraints and migrations and the [btree_gist integration proposal](btree-gist-integration.md) for concrete SQL, transaction ordering and the Neon setup):
 
 | Table/group | Responsibility |
 | --- | --- |
@@ -104,7 +104,7 @@ Logical model (see [database plan](../plan-database.md) for constraints and migr
 | audit_log | Actor, action, target and timestamp for privileged changes. |
 | notification_outbox | Durable email intent and retry state, inserted with the booking change. |
 
-- Relate reservations to tables through the assignment rows; protect each active physical table using PostgreSQL range exclusion constraints. Keep the final active/history strategy in the database plan.
+- Relate reservations to tables through the assignment rows; protect each active physical table using PostgreSQL range exclusion constraints. The proposed active/history strategy is a nullable released_at marker with a partial GiST exclusion constraint; see the linked integration proposal.
 - Recheck closures, operating windows, capacity and occupancy inside the booking transaction using consistent lock ordering. Release expired conflicting claims atomically before inserting new ones so a delayed worker cannot leave stale blocking assignments.
 - Store business dates in Asia/Manila and timestamps as UTC instants. Treat cached availability as advisory.
 - Separate APP_URL (runtime least privilege) from MIGRATOR_URL (CI DDL role), with isolated development/test data and TLS. Never connect directly from the browser.
@@ -253,7 +253,7 @@ For application errors use stable categories such as VALIDATION_ERROR, FORBIDDEN
 ## 8. End-to-end request flow
 
 1. Guest visits /book; public rendering loads date/party-size inputs and requests advisory slots.
-2. Submission calls createReservation. Validate and throttle, start interactive database transaction, recheck rules, expire overdue conflicting pending holds, lock candidate tables and claim every required table.
+2. Submission calls createReservation. Validate and throttle, start interactive database transaction, recheck rules, expire overdue conflicting pending holds, lock venue inventory and candidate tables under the proposed common lock order, and claim every required table.
 3. Commit pending reservation (30-minute expiry) and notification outbox together. Show /book/received; do not say confirmed. The worker sends acknowledgement.
 4. Authorized staff opens /admin/reservations/[id], then confirms before expiry through transitionReservation. Atomic conditional transition clears expiry and writes confirmation notification; expired requests cannot be confirmed.
 5. Staff later marks seated/completed or handles cancellation/no-show according to valid transitions. Release all relevant occupancy and invalidate availability after state changes.
