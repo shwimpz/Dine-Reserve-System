@@ -2,10 +2,39 @@
 
 A single-restaurant online reservation system with a public booking experience and a staff administration dashboard.
 
+## Background and objectives
+
+Restaurant reservations handled through separate messages, calls or manual records can be difficult to coordinate. Dine Reserve System proposes a centralized booking workflow in which guests request available dining times and restaurant staff manage approvals, table assignments and occupancy from one dashboard.
+
+The objectives are to:
+
+- Provide a fast, accessible mobile-first reservation experience without requiring customer accounts.
+- Let staff review requests, confirm bookings and track arrivals and completed visits.
+- Prevent overlapping bookings, including reservations requiring multiple physical tables.
+- Protect guest information through server-side access controls and reliable database transactions.
+- Maintain a manageable, low-cost architecture for a single venue.
+
+## Proposed technology stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js App Router, React, TypeScript, HTML, Tailwind CSS, shadcn/ui |
+| Backend | Node.js, Next.js Server Actions and Route Handlers, Zod |
+| Database | Neon PostgreSQL, Drizzle ORM and migrations |
+| Authentication / authorization | Better Auth, Google OAuth, application staff roles |
+| Integrations | Resend email, Upstash rate limiting, proposed QStash scheduled jobs |
+| Infrastructure | Vercel, GitHub Actions, private encrypted object storage (proposed R2), Sentry |
+| Development and testing | pnpm, Biome, Vitest, Playwright, Lighthouse CI, size-limit |
+
+The proposed architecture is a modular full-stack application: browser → server-rendered pages and server handlers → reservation services → Drizzle → PostgreSQL. Authentication and authorization remain server-side; no direct database access from the browser.
+
+See the [formal technology stack and application architecture](docs/technology-stack.md) for technology justifications, directory structure, page routes, API endpoints, database and authentication design, and implementation gates. The stack and new technical choices are proposals for team review, not yet implemented or formally approved.
+
 ## Project plan
 
 The repository currently contains the planning and architecture documents:
 
+- [Technology stack and architecture](docs/technology-stack.md) — background, objectives, application structure, routes, endpoints, and technology selection rationale.
 - [Master plan](plan.md) — scope, stack, architecture, lifecycle, and delivery milestones.
 - [Database plan](plan-database.md) — schema, security, transaction integrity, indexes, and backup strategy.
 - [Authentication plan](plan-auth.md) — Google OAuth, staff authorization, roles, and session security.
@@ -24,7 +53,7 @@ The repository currently contains the planning and architecture documents:
 
 ## Status
 
-The repository is in the planning/architecture stage. Implementation should follow the milestones in [plan.md](plan.md). Before production launch, validate the Neon extension and migration permissions required by the table-overlap constraint, define backup recovery objectives, and exercise the concurrency and restore tests.
+The repository is in the planning/architecture stage. Implementation should follow the milestones in [plan.md](plan.md) after the proposed technology stack is reviewed. Confirm a supported framework version, hosting eligibility and recurring-job limits before scaffolding or commercial launch. Before production launch, validate the Neon extension and migration permissions required by the table-overlap constraint, define backup recovery objectives, and exercise the concurrency and restore tests.
 
 ## Security
 
