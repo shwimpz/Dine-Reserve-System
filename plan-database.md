@@ -74,6 +74,14 @@ CREATE INDEX idx_res_active_window
 
 This section supersedes the earlier single-table reservation index and locking proposal in §2. A unique key on `(table_id, starts_at)` only prevents identical start times; it does **not** prevent overlapping reservations.
 
+### Database entity relationship diagram (ERD)
+
+[![Proposed logical ERD showing reservations, physical table assignments, staff authorization, notifications and Better Auth entities](figures/database-erd.svg)](figures/database-erd.svg)
+
+**Figure 1 — Dine Reserve System conceptual database schema.** Click the figure to view it at full size. The [editable Mermaid ERD and relationship notes](figures/database-erd.md) provide a text alternative and explain primary keys, foreign keys, unique keys and cardinalities.
+
+The diagram includes the previously proposed reservation, staff, identity, inventory, scheduling, audit and notification entities. It reflects the latest [btree_gist proposal](docs/btree-gist-integration.md): an active reservation may claim multiple physical tables, and the assignment's occupied time range and nullable release timestamp protect capacity while preserving history. The exact Better Auth-generated schema, first-login allowlist, notification fields and migration constraints remain subject to M1 validation; the diagram is a conceptual proposal, not an applied schema.
+
 ### Logical schema additions and responsibilities
 
 - `reservations`: guest/request data, party size, status, UTC `starts_at`/`ends_at`, Manila `local_date`, server-generated `created_at` and `expires_at`, plus lifecycle timestamps as needed.
