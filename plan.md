@@ -10,7 +10,7 @@
 ## 1. Scope
 
 - **Single restaurant** (one venue, one config), not multi-tenant.
-- **Public users:** browse availability and book a table — no accounts, confirmation by email.
+- **Public users:** browse availability and submit a pending request — no accounts; confirmation email follows staff approval.
 - **Staff users:** sign in with Google, manage reservations, tables, operating hours, closures.
 - **Low-cost infrastructure** — free-tier development/demo target where eligible; validate provider limits and commercial-use terms before launch.
 
@@ -56,27 +56,29 @@ Browser ── public booking pages (SSR/SSG, SEO)
 | `tables` | Physical tables: capacity, section, active flag |
 | `operating_hours` | Per-weekday open/close, break windows |
 | `closures` | Holidays, private events, maintenance blackouts |
-| `reservations` | Core bookings with status lifecycle |
+| `reservations` | Core bookings with status lifecycle and expiry |
+| `reservation_tables` | UUID assignment rows, UUID reservation/table foreign keys, occupied range and release marker |
+| `notification_outbox`, `notification_attempts` | Durable email jobs and delivery attempts |
 | `restaurant_config` | Party-size max, booking window, turn duration |
 | `audit_log` | who / when / what for admin mutations |
-| Better Auth tables | `user`, `session`, `account` (library-managed) |
+| Better Auth tables | `user`, `session`, `account`, `verification` (library-managed) |
 
 **Reservation status lifecycle:**
-`pending → confirmed → seated → completed` · `pending/confirmed → cancelled | no_show`
+`pending → confirmed → seated → completed` · `pending → expired` · `pending/confirmed → cancelled` · `confirmed → no_show`
 
 ### Availability engine (core logic)
 
 1. Generate candidate slots from `operating_hours` for the requested local date.
 2. Subtract `closures` overlapping that date.
-3. Fetch active reservations (`pending/confirmed/seated`) for that date — one indexed query.
+3. Fetch active assignment ranges joined to reservations, including ranges crossing midnight; ignore overdue pending holds for the advisory result.
 4. Subtract occupied seats/tables per slot, respecting **turn duration** between bookings.
 5. Match requested party size against available table capacities.
 6. Return free slots; push matching logic to pure TypeScript so it's unit-testable.
 
 ### Double-booking prevention
 
-- Booking runs in a DB transaction: `SELECT … FOR UPDATE` on the target table row.
-- Partial unique index on `(table_id, starts_at) WHERE status IN ('pending','confirmed')` as last line of defense.
+- Booking runs in one interactive DB transaction: lock the singleton `restaurant_config` row, then relevant reservation and table rows in deterministic ID order. Release expired pending assignments before claiming capacity.
+- The `reservation_tables_no_overlap` GiST exclusion constraint rejects overlaps on the same `table_id` where `released_at IS NULL`; the partial unique index `reservation_tables_one_active_pair` prevents duplicate active reservation/table pairs. See the [schema contract](docs/examples/schema-contract.sql).
 - Race of two guests on the last slot → exactly one wins; loser gets a clean "just taken" message.
 - Verified with a parallel-attempts integration test (M6).
 
@@ -86,7 +88,7 @@ Browser ── public booking pages (SSR/SSG, SEO)
 - **PII:** guest name/phone/email retained 24 months (configurable), then deleted/anonymized; immediate deletion on request.
 - **Free-tier cold starts:** Vercel functions and Neon compute suspend when idle → ~1–2 s wake. Accepted trade-off; no keep-alive polling (burns CU-hours).
 - **Email limits:** 3k/mo is plenty; transactional only.
-- **Backups:** nightly `pg_dump` via GitHub Actions → private repo (free tier has no PITR).
+- **Backups:** nightly `pg_dump` via GitHub Actions → encrypted private object storage outside Git, with 30-day retention and restore tests.
 - **Mobile-first + a11y:** most bookings happen on a phone, one-handed.
 - **Idempotency:** booking-link confirm clicks must not create duplicates.
 
@@ -143,3 +145,4 @@ This section supersedes any conflicting reservation details in earlier sections 
 - Keep Better Auth responsible for identity and sessions; keep application authorization (active staff status and `owner`/`staff` role) in the application's `staff_users` table.
 - Store encrypted database backups outside the source repository, retain 30 days, and verify recovery with a scheduled restore test. Do not place production dumps or encryption keys in Git.
 - Detailed constraints, indexes, lifecycle rules, and acceptance tests are specified in [plan-database.md](plan-database.md) and [docs/recommended-architecture-fixes.md](docs/recommended-architecture-fixes.md).
+

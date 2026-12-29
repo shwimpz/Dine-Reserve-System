@@ -96,13 +96,14 @@ Logical model (see [database plan](../plan-database.md) for constraints and migr
 | Table/group | Responsibility |
 | --- | --- |
 | Better Auth user, session, account and any required library tables | Identity, connected Google identity and revocable session data. Migrate the schema generated for the actual Better Auth version. |
-| staff_users | Active staff allowlist and application role, unique reference to authenticated user. |
+| staff_users | UUID PK, normalized unique approved_email, nullable unique text user_id referencing Better Auth user.id, active status and role. |
 | tables | Physical tables, capacity, section and active state. |
 | operating_hours, closures, restaurant_config | Service windows, exceptions, booking limits and Asia/Manila time rules. |
 | reservations | Guest contact data, party size, business date, UTC start/end, state and expiry deadline. |
-| reservation_tables | Many-to-many physical table assignments and stored occupied time ranges. |
+| reservation_tables | Independent UUID PK, UUID reservation_id/table_id FKs, occupied_during tstzrange, assigned_at and nullable released_at. |
 | audit_log | Actor, action, target and timestamp for privileged changes. |
 | notification_outbox | Durable email intent and retry state, inserted with the booking change. |
+| notification_attempts | Delivery attempts keyed by UUID outbox_id and attempt_no. |
 
 - Relate reservations to tables through the assignment rows; protect each active physical table using PostgreSQL range exclusion constraints. The proposed active/history strategy is a nullable released_at marker with a partial GiST exclusion constraint; see the linked integration proposal.
 - Recheck closures, operating windows, capacity and occupancy inside the booking transaction using consistent lock ordering. Release expired conflicting claims atomically before inserting new ones so a delayed worker cannot leave stale blocking assignments.
@@ -288,3 +289,4 @@ Open choices for team review: exact supported framework version and hosting plan
 - [QStash schedules](https://upstash.com/docs/qstash/features/schedules) and [signature verification](https://upstash.com/docs/qstash/howto/signature)
 - [Vercel plans](https://vercel.com/docs/plans) and [Hobby plan terms](https://vercel.com/legal/terms)
 - [Existing master plan](../plan.md), [authentication plan](../plan-auth.md), [database plan](../plan-database.md), [performance plan](../plan-performance.md)
+

@@ -20,45 +20,60 @@ A unique index on `(table_id, starts_at)` only rejects identical start times. It
 
 ### Multi-table data model
 
-Use a join table instead of a single `table_id` on reservations:
-
-```sql
-CREATE TABLE reservation_tables (
-  reservation_id uuid NOT NULL REFERENCES reservations(id),
-  table_id uuid NOT NULL REFERENCES tables(id),
-  PRIMARY KEY (reservation_id, table_id)
-);
-```
-
-Adapt ID types to the actual Drizzle schema. A reservation may have one or more assignments. Validate that combined table capacity meets the party size, and prefer the smallest suitable combination.
-
+Use a join table with its own UUID primary key rather than a composite primary key. The UUID preserves historical assignments if a reservation later claims the same table again. Both parent IDs and FK columns are UUIDs.
+ 
 ### Database-level protection
 
-The database must reject overlapping active occupancy for the same physical table. PostgreSQL's `btree_gist` extension plus an exclusion constraint over `(table_id WITH =, occupied_during WITH &&)` is a suitable approach. Use a dedicated occupancy/assignment relation that stores the time range directly; PostgreSQL exclusion constraints cannot use subqueries to look up reservation start/end values.
-
-Illustrative shape (final migration must align types and active-row lifecycle):
+The [schema contract](examples/schema-contract.sql) and [btree_gist integration proposal](btree-gist-integration.md) define the same assignment table and constraints as the [ERD](../figures/database-erd.md):
 
 ```sql
+-- Apply once using the authorized CI migration role.
+-- Parent reservations and tables must exist first.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
-ALTER TABLE reservation_tables
-  ADD COLUMN occupied_during tstzrange NOT NULL;
+CREATE TABLE reservation_tables (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reservation_id uuid NOT NULL REFERENCES reservations(id) ON DELETE RESTRICT,
+  table_id uuid NOT NULL REFERENCES tables(id) ON DELETE RESTRICT,
+  occupied_during tstzrange NOT NULL,
+  assigned_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  released_at timestamptz,
+  CONSTRAINT reservation_tables_valid_range CHECK (
+    NOT isempty(occupied_during)
+    AND NOT lower_inf(occupied_during)
+    AND NOT upper_inf(occupied_during)
+    AND isfinite(lower(occupied_during))
+    AND isfinite(upper(occupied_during))
+    AND lower_inc(occupied_during)
+    AND NOT upper_inc(occupied_during)
+  ),
+  CONSTRAINT reservation_tables_release_time CHECK (
+    released_at IS NULL OR released_at >= assigned_at
+  ),
+  CONSTRAINT reservation_tables_no_overlap
+    EXCLUDE USING gist (
+      table_id WITH =,
+      occupied_during WITH &&
+    ) WHERE (released_at IS NULL)
+);
 
-ALTER TABLE reservation_tables
-  ADD CONSTRAINT reservation_tables_no_overlap
-  EXCLUDE USING gist (
-    table_id WITH =,
-    occupied_during WITH &&
-  );
+CREATE UNIQUE INDEX reservation_tables_one_active_pair
+  ON reservation_tables (reservation_id, table_id)
+  WHERE released_at IS NULL;
+
+CREATE INDEX reservation_tables_reservation_idx
+  ON reservation_tables (reservation_id);
+CREATE INDEX reservation_tables_table_idx
+  ON reservation_tables (table_id);
 ```
 
-The range should be half-open `[)`, allowing one booking to end exactly when the next begins. Ensure occupancy rows are released or archived transactionally when a reservation is cancelled, expired, completed, or marked no-show. Alternatively, keep active occupancy in a separate table and enforce the exclusion constraint there. Verify Neon extension and migration-role support before implementation.
+Only unreleased assignments block capacity. Release every assignment atomically on a terminal transition. Stored ranges are finite, nonempty and half-open. Do not use a second occupancy table or a composite PK in this proposed design. Validate Neon permissions before applying real migrations.
 
 ### Transaction flow
 
 1. Validate the request and calculate `ends_at` on the server using the configured turn duration.
 2. Begin a database transaction.
-3. Select candidate tables and lock them in a consistent order to reduce deadlocks.
+3. Lock the singleton inventory/config row, obtain a fresh database clock, expire overdue pending claims, then lock reservation and candidate table rows in deterministic ID order.
 4. Re-check operating hours, closures, capacity, and overlapping occupancy inside the transaction.
 5. Insert the reservation and all selected table assignments atomically.
 6. Commit. Translate a database conflict into a friendly “This slot was just taken” response.
@@ -115,15 +130,17 @@ Proposed logical schema; adapt names and types to the final Drizzle schema.
 
 | Table | Core fields | Important rules |
 |---|---|---|
-| `staff_users` | `id`, `user_id`, `role`, `is_active`, timestamps | Unique FK to Better Auth `user.id`; role is owner or staff |
+| `staff_users` | `id` UUID, `user_id` text, `approved_email`, `role`, `is_active`, timestamps | Nullable unique FK to Better Auth `user.id`; normalized unique approved email; role is owner or staff |
 | `tables` | `id`, `name`, `capacity`, `section`, `is_active`, timestamps | capacity > 0; unique table name |
 | `operating_hours` | weekday, open/close times, validity dates | weekday 0–6; allow multiple service windows |
 | `closures` | start/end instants, reason, creator | end > start; full or partial closure |
 | `reservations` | guest details, party size, start/end, `local_date`, status, `expires_at` | party size > 0; end > start; valid status |
-| `reservation_tables` | reservation ID, table ID, occupied interval | Join table; multiple tables per reservation; overlap protection |
+| `reservation_tables` | `id`, `reservation_id`, `table_id`, `occupied_during`, `assigned_at`, `released_at` | UUID PK/FKs; partial unique active pair and partial GiST exclusion |
+| `notification_outbox` | `id`, `reservation_id`, `event_type`, `status`, `dedupe_key`, `attempt_count`, `next_attempt_at`, `created_at` | UUID FK; unique dedupe key |
+| `notification_attempts` | `id`, `outbox_id`, `attempt_no`, `delivery_status`, `provider_message_id`, `sanitized_error_code`, `attempted_at` | UUID FK; unique (outbox_id, attempt_no) |
 | `restaurant_config` | max party size, booking window, turn duration, timezone | Single-venue config; `Asia/Manila` |
 | `audit_log` | actor, action, entity type/ID, metadata, timestamp | Append-only from app; index entity and timestamp |
-| Better Auth tables | library-managed `user`, `session`, `account` | Generated/migrated with Better Auth Drizzle schema |
+| Better Auth tables | library-managed `user`, `session`, `account`, `verification` | Generated/migrated with Better Auth Drizzle schema |
 
 Additional rules:
 - Add foreign keys for relationships; prefer deactivation over deleting tables or staff referenced by history.
@@ -141,7 +158,7 @@ Additional rules:
 Better Auth owns identity and sessions. Application authorization belongs in `staff_users`.
 
 - Keep Better Auth's `user`, `session`, and `account` tables library-managed.
-- Use `staff_users.user_id` as a unique FK to Better Auth's user ID; store application role and active state here.
+- Use nullable unique text `staff_users.user_id` as the FK to Better Auth's user ID and `staff_users.approved_email` as the normalized unique allowlist. Link once after verified sign-in; store application role and active state here.
 - At sign-in, require Google's verified email and an approved staff record. Do not auto-create staff rows for arbitrary Google accounts.
 - Every protected server action and admin data access must load the session and re-check staff membership, active state, and required role.
 - Middleware may redirect for navigation but is not the authorization boundary.
@@ -256,14 +273,7 @@ No performance budget or rendering strategy is being changed by this proposal. T
 
 The current README contains only a title and a placeholder sentence. It does not yet document setup, architecture, environment variables, migrations, local development, testing, deployment, or operations. This proposal does not rewrite the README, but the project should replace the placeholder with a proper developer handover once implementation begins. The final README should link to `plan.md`, `plan-auth.md`, `plan-database.md`, `plan-performance.md`, and this architecture decision document.
 
-### F. Consistency edits required when the proposal is implemented
+### F. Consistency review
 
-The proposal identifies related source-plan wording that should be updated together in a follow-up documentation change:
+The original traceability tables above describe the pre-revision baseline, not alternative implementation instructions. The current plans and ERD use the same proposed [schema contract](examples/schema-contract.sql). See the [schema consistency audit](schema-consistency-audit.md) for remaining validation gates. Keep the existing performance targets and approved expiry/retention decisions unchanged.
 
-1. In `plan.md`, change the public booking description from email confirmation alone to a pending request awaiting staff confirmation.
-2. In `plan.md` and `plan-database.md`, replace the single-table reservation assumption and exact-start unique index with the multi-table assignment/interval-occupancy design.
-3. In `plan-database.md`, replace the private-repository backup destination with encrypted object storage and the 30-day retention policy.
-4. In `plan-auth.md`, reconcile references to a generic `staff` allowlist/table with the canonical `staff_users` relationship to Better Auth users.
-5. Keep `plan-performance.md` performance targets unchanged, but explicitly state in its availability caching section that cache freshness never bypasses transactional server-side availability validation.
-
-These are documentation alignment tasks for implementation planning. The current PR proposal file is an explanatory supplement; it does not yet edit those five original files.

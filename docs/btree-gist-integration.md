@@ -57,7 +57,7 @@ SELECT
     AS adjacent_overlaps;  -- false
 ```
 
-A standalone [rollback-only SQL demonstration](examples/btree-gist-demo.sql) checks these scenarios, rejection SQLSTATE 23P01, release and all-or-nothing multi-table inserts. Run it on an isolated PostgreSQL/Neon test database, not production.
+The [full-schema review harness](examples/schema-contract-test.sql) exercises the same proposed tables and FK types. A standalone [rollback-only SQL demonstration](examples/btree-gist-demo.sql) checks these scenarios, rejection SQLSTATE 23P01, release and all-or-nothing multi-table inserts. Run it on an isolated PostgreSQL/Neon test database, not production.
 
 ## 3. Integration with the proposed technology stack
 
@@ -119,7 +119,7 @@ The application imports the transaction-capable Drizzle client from src/server/d
 
 ## 5. Proposed database implementation
 
-The existing planning documents introduce reservations, tables and reservation_tables. The following concrete design assumes UUID primary keys in reservations(id) and tables(id); adjust to the approved base schema before migration.
+The [application schema contract](examples/schema-contract.sql) defines UUID primary keys in reservations(id) and tables(id), with matching UUID foreign keys in reservation_tables. This is the proposed physical naming/type contract shared with the ERD. The generated Better Auth schema and integration must still be verified at M1.
 
 Use one assignment row per physical table per reservation, including a stored range and a nullable released_at marker. A separate assignment UUID (rather than only a composite primary key) allows historical assignment records to survive eventual reassignments. Partial constraints apply only to unreleased rows. This is a proposal for team approval; assignment-history retention must follow the project's privacy rules.
 
@@ -132,8 +132,8 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 CREATE TABLE reservation_tables (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  reservation_id uuid NOT NULL REFERENCES reservations(id),
-  table_id uuid NOT NULL REFERENCES tables(id),
+  reservation_id uuid NOT NULL REFERENCES reservations(id) ON DELETE RESTRICT,
+  table_id uuid NOT NULL REFERENCES tables(id) ON DELETE RESTRICT,
   occupied_during tstzrange NOT NULL,
   assigned_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   released_at timestamptz,
@@ -173,7 +173,7 @@ The reservation row remains authoritative for status, party size, guest informat
 ### Availability query (parameterized repository template)
 
 ```sql
-SELECT rt.table_id
+SELECT DISTINCT rt.table_id
 FROM reservation_tables AS rt
 JOIN reservations AS r ON r.id = rt.reservation_id
 WHERE rt.released_at IS NULL
@@ -295,3 +295,4 @@ Complete Request #1's stack approval and scaffolding first. Then implement M1 mi
 - [Neon roles and permissions](https://neon.com/docs/reference/compatibility)
 - [Neon connection methods](https://neon.com/docs/connect/choose-connection)
 - [Drizzle custom SQL migrations](https://orm.drizzle.team/docs/kit-custom-migrations)
+

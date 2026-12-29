@@ -14,7 +14,7 @@ text{font-family:Arial,Helvetica,sans-serif;fill:#1e293b}
 </style>
 <rect width="1500" height="1735" fill="#f8fafc"/>
 <text x="60" y="38" font-size="26" font-weight="700">Dine Reserve System — Database ERD</text>
-<text x="60" y="63" font-size="15" fill="#475569">Conceptual schema · single venue · proposed for team review</text>
+<text x="60" y="63" font-size="15" fill="#475569">Application schema contract aligned · single venue · proposed for team review</text>
 <text x="60" y="91" font-size="13" font-weight="700" letter-spacing="1.2" fill="#475569">BOOKINGS, NOTIFICATIONS AND VENUE CONFIGURATION</text>
 <text x="60" y="960" font-size="13" font-weight="700" letter-spacing="1.2" fill="#475569">IDENTITY, STAFF AUTHORIZATION AND AUDITING</text>
 <line x1="60" y1="926" x2="1440" y2="926" stroke="#cbd5e1" stroke-width="1.5"/>
@@ -60,8 +60,9 @@ text{font-family:Arial,Helvetica,sans-serif;fill:#1e293b}
 <text x="18" y="29" font-size="16" font-weight="700">Key and constraint notes</text>
 <text x="18" y="56" font-size="15">PK = primary key  ·  FK = foreign key  ·  UK = unique key</text>
 <text x="18" y="80" font-size="15">1 = exactly one  ·  0..1 = zero or one  ·  0..* = zero or many</text>
-<text x="18" y="104" font-size="14">reservation_tables: exclusive occupied ranges for the same table while released_at is NULL.</text>
+<text x="18" y="104" font-size="14">assignment UUID PK; active pair unique; GiST overlaps rejected while released_at is NULL.</text>
 <text x="18" y="126" font-size="14">staff_users.user_id and audit_log.actor_staff_id are nullable under the proposed model.</text>
 <text x="18" y="148" font-size="14">Singleton config, operating hours and verification have no fabricated foreign keys.</text>
 </g>
 </svg>
+

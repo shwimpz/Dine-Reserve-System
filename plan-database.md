@@ -18,7 +18,7 @@ Scale reality: ~50–100 bookings/day ≈ 36k rows/year → 1 GB is decades of d
   - `MIGRATOR_URL` — DDL rights, used only by `drizzle-kit migrate` in CI.
   - `APP_URL` — `SELECT/INSERT/UPDATE/DELETE` only, `CREATE` revoked. App can never alter schema even if compromised.
 - **TLS enforced** (Neon default). Credentials only in Vercel env vars — never repo, never client bundle, never logs. Rotate on leak/staff change.
-- **Pooled connection string (port 6543)** for runtime — Vercel serverless spawns many short-lived functions; direct connections would exhaust the ~105 limit.
+- **Pooled TLS connection string supplied by Neon** for runtime — Vercel serverless spawns many short-lived functions; direct connections would exhaust the ~105 limit.
 - **No direct DB exposure to the browser** — all access through server actions with `getSession()` + role checks.
 
 ### Query layer
@@ -29,7 +29,7 @@ Scale reality: ~50–100 bookings/day ≈ 36k rows/year → 1 GB is decades of d
 ### Data protection
 - **PII minimization:** guest name/phone/email kept ≤ **24 months**, then hard-delete or anonymize; immediate delete on guest request.
 - **Environments:** Neon **branches** for dev (10 free/project) — dev tooling never points at prod; prod URL only in prod env vars.
-- **Backups:** nightly `pg_dump` via GitHub Actions → private repo (or Cloudflare R2 free 10 GB). This is our DR story.
+- **Backups:** nightly `pg_dump` via GitHub Actions → encrypted private object storage outside Git (R2 is a candidate), retained 30 days with monthly restore tests.
 - **Migrations:** generated SQL reviewed in PRs, applied by CI with the migrator role — never `push` against prod.
 
 ## 2. Optimization
@@ -46,10 +46,10 @@ CREATE INDEX idx_res_active_window
 ```
 
 - Store **both** `local_date` (Manila business date) and UTC `starts_at/ends_at` → availability filters by `local_date` with zero timezone math in SQL (index-friendly, no function calls).
-- **`staff(email)` unique** for allowlist lookups. Nothing else needs indexes — over-indexing tiny tables only slows writes.
+- **`staff_users.approved_email` unique** for normalized allowlist lookups; `staff_users.user_id` is a nullable unique text FK to Better Auth `user.id`. Keep the assignment, audit and active-window indexes in the schema contract.
 
 ### Availability engine
-- Fetch active bookings for the date in **one indexed query**, compute slots in **TypeScript**. Milliseconds at this scale, and the logic is pure/unit-testable (Vitest target) instead of opaque SQL.
+- Fetch overlapping active assignment ranges joined to reservations in **one indexed query**, including ranges crossing midnight; ignore overdue pending holds for previews. Compute slots in **TypeScript**. Milliseconds at this scale, and the logic is pure/unit-testable (Vitest target) instead of opaque SQL.
 
 ### Concurrency (the double-booking fix)
 - Booking transaction: lock inventory and candidate table rows, recheck ranges, then insert all table assignments atomically; PostgreSQL exclusion constraint is the final guard (see §4).
@@ -80,7 +80,7 @@ This section supersedes the earlier single-table reservation index and locking p
 
 **Figure 1 — Dine Reserve System conceptual database schema.** Click the figure to view it at full size. The [editable Mermaid ERD and relationship notes](figures/database-erd.md) provide a text alternative and explain primary keys, foreign keys, unique keys and cardinalities.
 
-The diagram includes the previously proposed reservation, staff, identity, inventory, scheduling, audit and notification entities. It reflects the latest [btree_gist proposal](docs/btree-gist-integration.md): an active reservation may claim multiple physical tables, and the assignment's occupied time range and nullable release timestamp protect capacity while preserving history. The exact Better Auth-generated schema, first-login allowlist, notification fields and migration constraints remain subject to M1 validation; the diagram is a conceptual proposal, not an applied schema.
+The diagram includes the previously proposed reservation, staff, identity, inventory, scheduling, audit and notification entities. It reflects the latest [btree_gist proposal](docs/btree-gist-integration.md): an active reservation may claim multiple physical tables, and the assignment's occupied time range and nullable release timestamp protect capacity while preserving history. The [schema contract](docs/examples/schema-contract.sql) fixes the proposed application column names, UUID/text FK types and constraints; the [review harness](docs/examples/schema-contract-test.sql) exercises them in an isolated rollback-only schema. Better Auth's generated physical schema and real migration integration remain M1 validation gates.
 
 ### Logical schema additions and responsibilities
 
@@ -96,18 +96,44 @@ Neon documents support for `btree_gist`; verify the selected project's permissio
 Illustrative migration pattern for the proposed unreleased-assignment strategy (full DDL, connection setup, demo and service flow are in the [btree_gist integration proposal](docs/btree-gist-integration.md)):
 
 ```sql
+-- Apply once using the authorized CI migration role.
+-- Parent reservations and tables must exist first.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
-ALTER TABLE reservation_tables
-  ADD COLUMN occupied_during tstzrange NOT NULL,
-  ADD COLUMN released_at timestamptz;
+CREATE TABLE reservation_tables (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reservation_id uuid NOT NULL REFERENCES reservations(id) ON DELETE RESTRICT,
+  table_id uuid NOT NULL REFERENCES tables(id) ON DELETE RESTRICT,
+  occupied_during tstzrange NOT NULL,
+  assigned_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  released_at timestamptz,
+  CONSTRAINT reservation_tables_valid_range CHECK (
+    NOT isempty(occupied_during)
+    AND NOT lower_inf(occupied_during)
+    AND NOT upper_inf(occupied_during)
+    AND isfinite(lower(occupied_during))
+    AND isfinite(upper(occupied_during))
+    AND lower_inc(occupied_during)
+    AND NOT upper_inc(occupied_during)
+  ),
+  CONSTRAINT reservation_tables_release_time CHECK (
+    released_at IS NULL OR released_at >= assigned_at
+  ),
+  CONSTRAINT reservation_tables_no_overlap
+    EXCLUDE USING gist (
+      table_id WITH =,
+      occupied_during WITH &&
+    ) WHERE (released_at IS NULL)
+);
 
-ALTER TABLE reservation_tables
-  ADD CONSTRAINT reservation_tables_no_overlap
-  EXCLUDE USING gist (
-    table_id WITH =,
-    occupied_during WITH &&
-  ) WHERE (released_at IS NULL);
+CREATE UNIQUE INDEX reservation_tables_one_active_pair
+  ON reservation_tables (reservation_id, table_id)
+  WHERE released_at IS NULL;
+
+CREATE INDEX reservation_tables_reservation_idx
+  ON reservation_tables (reservation_id);
+CREATE INDEX reservation_tables_table_idx
+  ON reservation_tables (table_id);
 ```
 
 Use half-open ranges (`[)`) when constructing `occupied_during`, so one booking ending at 19:00 does not conflict with another beginning at 19:00. The assignment range must reflect the full operational occupancy buffer, not merely the guest-facing start time. Confirm that the required extension and constraint can be created by the configured Neon migration role before relying on this design.
@@ -129,7 +155,7 @@ Use the status set `pending`, `confirmed`, `seated`, `completed`, `cancelled`, `
 - Retain an active reservation lookup index suitable for `local_date`, start/end filtering, and status filtering, but verify its usefulness with `EXPLAIN ANALYZE` against the actual query.
 - Do not create the obsolete unique `reservations(table_id, starts_at)` index for a fresh implementation. If it was ever applied, remove it only after the assignment-based constraint is verified.
 - Add indexes for `reservation_tables.reservation_id` and `reservation_tables.table_id` as required by foreign-key joins and assignment cleanup. The GiST exclusion constraint supplies its own supporting index.
-- Keep a unique normalized email index on `staff_users` if email is stored there; if staff rows reference Better Auth user IDs, make that reference unique as appropriate.
+- Enforce `staff_users.approved_email` unique and normalized; enforce nullable unique `staff_users.user_id` referencing Better Auth `user.id` (text).
 
 ### Notifications and backup recovery
 
@@ -147,3 +173,4 @@ Use the status set `pending`, `confirmed`, `seated`, `completed`, `cancelled`, `
 - A staff confirmation racing with expiry has exactly one valid outcome.
 - Cancellation/expiry/completion/no-show releases or closes every associated assignment.
 - Failed email delivery is retried without duplicating the reservation or state transition.
+
