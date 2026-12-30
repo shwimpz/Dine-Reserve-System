@@ -34,11 +34,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL invalid auth FK';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
-  INSERT INTO restaurant_config (timezone,max_party_size,booking_window_days,turn_duration_minutes)
-    VALUES ('Asia/Manila',8,30,90);
+  INSERT INTO restaurant_config (timezone,max_party_size,booking_window_days,turn_duration_minutes,slot_interval_minutes)
+    VALUES ('Asia/Manila',8,30,90,30);
   BEGIN
-    INSERT INTO restaurant_config (timezone,max_party_size,booking_window_days,turn_duration_minutes)
-      VALUES ('Asia/Manila',8,30,90);
+    INSERT INTO restaurant_config (timezone,max_party_size,booking_window_days,turn_duration_minutes,slot_interval_minutes)
+      VALUES ('Asia/Manila',8,30,90,30);
     RAISE EXCEPTION 'FAIL singleton';
   EXCEPTION WHEN unique_violation THEN NULL;
   END;

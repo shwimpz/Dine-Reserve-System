@@ -80,7 +80,7 @@ flowchart TD
 ```
 
 - **Next.js / Node.js:** receives the booking form, validates party size, date, requested slot and contact data, and invokes the reservation service. The service decides table IDs and time ranges; the browser never supplies trusted assignment data.
-- **Drizzle:** sends parameterized SQL using a connection supporting interactive transactions (Neon WebSocket serverless driver with a compatible Drizzle adapter). The same transaction must remain on one database session from lock acquisition to commit. A non-interactive HTTP-only query adapter must not be used for this flow.
+- **Drizzle:** sends parameterized SQL using a connection supporting interactive transactions (Neon WebSocket serverless driver with a compatible Drizzle adapter). Booking, expiry and transition transactions use the **direct (non-pooled) Neon URL** so the same backend session is held from lock acquisition to commit; advisory reads may use the pooled URL. A non-interactive HTTP-only query adapter must not be used for this flow, and the pooled URL must not be assumed to hold a locked transaction until it is verified at M0.
 - **Neon:** hosts PostgreSQL and its supported extension. It enforces the constraint for every write, including requests from separate Vercel function instances.
 - **Better Auth:** handles staff identities and sessions; the application checks active staff and role before each privileged state transition.
 - **Upstash Redis / QStash:** Redis rate-limits requests; the signed scheduler triggers expiry and notification jobs. Neither owns occupancy records.
@@ -91,7 +91,7 @@ flowchart TD
 Neon lists btree_gist as a supported Postgres extension. Actual privileges and extension version in the team's chosen project/database still need verification.
 
 1. Create an isolated dev/test database with synthetic data (avoid copying production guest records into a shared test branch).
-2. Obtain a direct connection for the migration role and a pooled TLS connection for the least-privileged app role. Use the connection strings from the Neon console rather than assuming a pooler port.
+2. Obtain three named connections from the Neon console (never assume a pooler port): a **direct** connection for the migration role, a **direct TLS** URL for the application's interactive-transaction path, and a **pooled TLS** URL for single-statement reads. Verify at M0 that the direct application URL holds a multi-statement transaction that locks, re-reads and rolls back.
 3. Connect using the authorized migration role in the target database, run the preflight below, then enable the extension through a reviewed migration. It must be available in each target database; the app should never install it at runtime.
 4. Verify that both the extension and exclusion constraint exist after migrations run. Fail CI if production-target schema verification is missing or the constraint cannot be applied. Do not silently fall back to JavaScript-only checks.
 5. If the migrator cannot install the extension, an authorized database administrator can install it once using the appropriate permissions. Do not grant administrative privileges to APP_URL.
@@ -197,7 +197,7 @@ Proposed service flow:
 3. Acquire the singleton inventory lock, then obtain a fresh database clock instant. For pending expiry, use clock_timestamp() after acquiring the lock; do not use a transaction-start timestamp that may be stale after waiting.
 4. Lock and expire overdue pending reservations; set status to expired and released_at for every unreleased assignment in the same transaction. Add expiry notification intent to the outbox. This step ensures expired holds cannot falsely block a valid new claim even if the scheduler is delayed.
 5. Re-read operating hours, closures, table inventory and capacity; derive the occupancy range and choose a compatible combination of free physical tables. Lock chosen table rows in deterministic order. Reject the booking if the party cannot be accommodated.
-6. Insert the pending reservation with server-generated created_at and expires_at = created_at + interval '30 minutes'. Insert all selected physical table assignments and the acknowledgement outbox row in the same transaction. Check idempotency uniqueness at the database boundary.
+6. Insert the pending reservation with server-generated `created_at` and an `expires_at` computed from the two-tier rule in [the master plan](../plan.md) (`created_at + 30 minutes` for visits starting within 24 hours, otherwise `least(created_at + 24 hours, starts_at − 4 hours)`). Insert all selected physical table assignments and the acknowledgement outbox row in the same transaction. Check idempotency uniqueness at the database boundary.
 7. Commit. Only now show an acknowledgement, not confirmation, and invalidate the relevant availability cache. Do not send email while holding locks.
 8. If the database raises exclusion_violation (SQLSTATE 23P01 for reservation_tables_no_overlap), the whole attempted booking transaction rolls back, including any inserted assignments. Refresh availability and return SLOT_TAKEN. Retry transient serialization/deadlock errors (40001/40P01) only with a bounded full-transaction retry and the same idempotency key. Unexpected database errors remain generic to guests and are logged safely.
 

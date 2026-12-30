@@ -71,6 +71,7 @@ erDiagram
         integer max_party_size
         integer booking_window_days
         integer turn_duration_minutes
+        integer slot_interval_minutes
     }
     operating_hours {
         uuid id PK
@@ -139,8 +140,8 @@ erDiagram
 - `reservation_tables.id` is the proposed UUID assignment key. `released_at` is nullable. The partial unique active pair `(reservation_id, table_id)` and GiST exclusion rule `(table_id WITH =, occupied_during WITH &&) WHERE (released_at IS NULL)` protect active assignments; see [btree_gist integration](../docs/btree-gist-integration.md).
 - `staff_users.user_id` is nullable before first verified sign-in and uniquely links a Better Auth user once provisioned (proposed first-login model). `approved_email` is the normalized unique allowlist entry. Both sides of the relationship may initially be absent. Roles and active status are application-owned. `audit_log.actor_staff_id` is nullable for system actions; the audit target is a polymorphic identifier, not a physical FK to every possible entity.
 - For MVP reservation notifications, `notification_outbox.reservation_id` is a required FK; `notification_attempts.outbox_id` references a single queued job. A unique pair `(outbox_id, attempt_no)` is proposed; provider IDs/error codes must be sanitized and secrets excluded.
-- `restaurant_config` is a single-venue singleton, not a restaurant tenant table; `operating_hours` has independent service-window rows. Neither needs a fabricated tenant FK. `verification.identifier` is managed by Better Auth and is not assumed to be a foreign key to user.
-- The [proposed SQL schema contract](../docs/examples/schema-contract.sql) uses the same application columns and types (the two enum types are `reservation_status` and `staff_role`). The Better Auth columns shown are conceptual and must be mapped against the actual version-generated schema at M1. Pending expiry remains 30 minutes, UTC timestamps are used with a Manila business date, and the approved lifecycle states remain unchanged. Required/nullability rules, exact types, overnight windows, retention, FK deletion policy and other migrations must be finalized at M1.
+- `restaurant_config` is a single-venue singleton, not a restaurant tenant table; `operating_hours` holds one row per service window, so several rows per weekday express a break as a gap between rows. Neither needs a fabricated tenant FK. `verification.identifier` is managed by Better Auth and is not assumed to be a foreign key to user.
+- The [proposed SQL schema contract](../docs/examples/schema-contract.sql) uses the same application columns and types (the two enum types are `reservation_status` and `staff_role`). The Better Auth columns shown are conceptual and must be mapped against the actual version-generated schema at M1. Pending expiry follows the proposed two-tier deadline described in [the master plan](../plan.md), UTC timestamps are used with a Manila business date, and the approved lifecycle states remain unchanged. Required/nullability rules, exact types, overnight windows, retention, FK deletion policy and other migrations must be finalized at M1.
 - No customer account, payment, or separate restaurant tenant table has been added.
 
 Sources: [database plan](../plan-database.md), [authentication plan](../plan-auth.md), [technology stack](../docs/technology-stack.md), [architecture recommendations](../docs/recommended-architecture-fixes.md).

@@ -24,7 +24,7 @@ The [formal technology stack and application architecture proposal](docs/technol
 | DB | **Neon Postgres (free) + Drizzle ORM** | Serverless driver, type-safe queries, migrations in git |
 | UI | **Tailwind CSS + shadcn/ui** | Fast, professional defaults, tiny purged CSS |
 | Auth | **Better Auth + Google OAuth only** | See [plan-auth.md](plan-auth.md) |
-| Email | **Resend (free, 3k/mo)** | Confirmations, cancellations, admin alerts |
+| Email | **Resend (free tier — verify daily and monthly caps, see §4)** | Confirmations, cancellations, admin alerts |
 | Rate limit | **Upstash Redis (free)** | Auth/booking spam protection |
 | Hosting | **Vercel (eligible plan)** | Auto deploy from GitHub, HTTPS, preview URLs per PR |
 | Errors | **Sentry (free tier)** | Prod error tracking |
@@ -54,12 +54,12 @@ Browser ── public booking pages (SSR/SSG, SEO)
 |---|---|
 | `staff_users` | Google allowlist, roles (`owner` / `staff`) |
 | `tables` | Physical tables: capacity, section, active flag |
-| `operating_hours` | Per-weekday open/close, break windows |
+| `operating_hours` | Service windows: **one row per window** (weekday, open/close, validity range); a break is a gap between rows |
 | `closures` | Holidays, private events, maintenance blackouts |
 | `reservations` | Core bookings with status lifecycle and expiry |
 | `reservation_tables` | UUID assignment rows, UUID reservation/table foreign keys, occupied range and release marker |
 | `notification_outbox`, `notification_attempts` | Durable email jobs and delivery attempts |
-| `restaurant_config` | Party-size max, booking window, turn duration |
+| `restaurant_config` | Party-size max, booking window, turn duration, **slot interval** |
 | `audit_log` | who / when / what for admin mutations |
 | Better Auth tables | `user`, `session`, `account`, `verification` (library-managed) |
 
@@ -68,12 +68,24 @@ Browser ── public booking pages (SSR/SSG, SEO)
 
 ### Availability engine (core logic)
 
-1. Generate candidate slots from `operating_hours` for the requested local date.
-2. Subtract `closures` overlapping that date.
-3. Fetch active assignment ranges joined to reservations, including ranges crossing midnight; ignore overdue pending holds for the advisory result.
-4. Subtract occupied seats/tables per slot, respecting **turn duration** between bookings.
-5. Match requested party size against available table capacities.
-6. Return free slots; push matching logic to pure TypeScript so it's unit-testable.
+Slot generation is a pure function of configuration, operating hours, closures and active assignments:
+
+1. Select `operating_hours` rows whose `weekday` matches the Asia/Manila weekday of the requested `local_date` and whose `valid_from`/`valid_to` range covers it. **One row = one service window**; several rows may exist for the same weekday (a break is simply a gap between rows) and no row means closed. A window with `closes_at < opens_at` runs past midnight and belongs to the business date on which it opens.
+2. Emit candidate starts on the `restaurant_config.slot_interval_minutes` grid from the window's `opens_at`, with the last seating at `closes_at − turn_duration_minutes` so every booking fits inside the window.
+3. Subtract `closures` whose instant range overlaps the candidate's full occupancy interval `[starts_at, starts_at + turn_duration_minutes)`.
+4. Fetch active assignment ranges joined to reservations, including ranges crossing midnight; ignore overdue pending holds for the advisory result.
+5. A table is free for a candidate when no unreleased `occupied_during` overlaps that interval; the booking transaction repeats this check under lock.
+6. Match the requested party size to a table combination using the rule below.
+7. Return free slots; keep the matching logic in pure TypeScript so it is unit-testable.
+
+**Table combination selection (deterministic).** The same function serves the advisory preview and the booking transaction, so a slot shown to a guest and a slot committed in the database cannot disagree:
+
+1. Reject `party_size > restaurant_config.max_party_size` up front; consider only `tables.is_active = true`.
+2. Keep combinations whose summed capacity is ≥ `party_size`.
+3. Order the survivors by (a) fewest tables — fewer tables set and cleared, more capacity left for others — then (b) least excess capacity (`sum(capacity) − party_size`), then (c) ascending `tables.name` as the stable tie-break.
+4. Section preference is deliberately **not** used in MVP: it would need its own configuration and would break the deterministic ordering above.
+
+If no combination fits, return a party-size error rather than an empty slot list.
 
 ### Double-booking prevention
 
@@ -87,7 +99,7 @@ Browser ── public booking pages (SSR/SSG, SEO)
 - **Timezone:** store UTC instants + a `local_date` (Asia/Manila business date) column; never rely on server local time.
 - **PII:** guest name/phone/email retained 24 months (configurable), then deleted/anonymized; immediate deletion on request.
 - **Free-tier cold starts:** Vercel functions and Neon compute suspend when idle → ~1–2 s wake. Accepted trade-off; no keep-alive polling (burns CU-hours).
-- **Email limits:** 3k/mo is plenty; transactional only.
+- **Email limits:** transactional only, but the free tier is **not** assumed to be sufficient. At ~50–100 bookings/day with an acknowledgement plus a confirmation — plus occasional expiry and cancellation notices — demand is ~100–200 emails/day and up to ~6k/month, which likely exceeds Resend's free daily *and* monthly caps. Verify current quotas at M0, budget a paid tier or reduce message count, and alert on outbox backlog.
 - **Backups:** nightly `pg_dump` via GitHub Actions → encrypted private object storage outside Git, with 30-day retention and restore tests.
 - **Mobile-first + a11y:** most bookings happen on a phone, one-handed.
 - **Idempotency:** booking-link confirm clicks must not create duplicates.
@@ -98,19 +110,19 @@ Browser ── public booking pages (SSR/SSG, SEO)
 |---|---|---|
 | GitHub | Source + CI | Push = deploy trigger |
 | Vercel | App hosting | Function region **`sin1` (Singapore)** — nearest to Manila |
-| Neon | Postgres | Region **Singapore**; branches for dev; pooled connection string for runtime |
-| Resend | Email | Verify sending domain and delivery settings before production |
-| Upstash | Rate limiting | Verify quotas; QStash proposed for signed recurring expiry/outbox jobs |
+| Neon | Postgres | Region **Singapore**; branches for dev; **direct URL for interactive transactions**, pooled URL for single-statement reads |
+| Resend | Email | **A domain you control is required to send** (a subdomain of an existing domain is fine); verify DNS/DKIM/SPF before production. Demand may exceed the free tier — see email limits in §4 |
+| Upstash | Rate limiting | Verify quotas; QStash proposed for the signed expiry/outbox sweep at a **quota-safe cadence** ([dispatch model](docs/technology-stack.md)), with a GitHub Actions scheduled workflow as fallback |
 | Sentry | Error tracking | Free tier |
 | Google Cloud | OAuth client | See [plan-auth.md](plan-auth.md) |
 
-Custom domain optional (~$10/yr); `*.vercel.app` works from day one.
+A custom domain for the **site** is optional (~$10/yr; `*.vercel.app` works from day one), but **Resend requires a domain you control** to send from — buy one (~$10–15/yr) or use a subdomain of a domain you already own. The site domain and the sending domain can be the same purchase.
 
 ## 6. Milestones
 
 | # | Deliverable | Exit criteria |
 |---|---|---|
-| **M0** | Scaffold + CI + deploy pipeline | Empty Next app live on Vercel, Neon connected, CI green on PR (lint, typecheck, test, **size/Lighthouse perf budgets**) |
+| **M0** | Scaffold + CI + deploy pipeline | Empty Next app live on Vercel, Neon connected, CI green on PR (lint, typecheck, test, **size/Lighthouse perf budgets**), **team sign-off on the [consistency-review decisions](docs/plan-consistency-review.md)** and the M0 verification gates (direct-URL transaction, Resend quotas, QStash cadence) |
 | **M1** | Data layer + auth | Schema/migrations/seed; Better Auth Google login working; guards on `/admin` |
 | **M2** | Public booking flow | Date/party-size → slots → confirm → email received |
 | **M3** | Admin dashboard | Day/week calendar; confirm/seat/cancel/no-show; block tables |
@@ -118,7 +130,7 @@ Custom domain optional (~$10/yr); `*.vercel.app` works from day one.
 | **M5** | Hardening | Rate limits, Sentry, audit log, backup job, e2e test (perf budgets already live since M0) |
 | **M6** | Launch | Concurrency test on booking race, README + handover docs |
 
-Architecture and route details → [docs/technology-stack.md](docs/technology-stack.md) · Auth details → [plan-auth.md](plan-auth.md) · Database details → [plan-database.md](plan-database.md) · Performance details → [plan-performance.md](plan-performance.md)
+Architecture and route details → [docs/technology-stack.md](docs/technology-stack.md) · Auth details → [plan-auth.md](plan-auth.md) · Database details → [plan-database.md](plan-database.md) · Performance details → [plan-performance.md](plan-performance.md) · Pre-implementation review → [docs/plan-consistency-review.md](docs/plan-consistency-review.md)
 
 
 ## 7. Reservation architecture clarifications
@@ -128,7 +140,10 @@ This section supersedes any conflicting reservation details in earlier sections 
 ### Reservation lifecycle and confirmation
 
 - A guest submission creates a `pending` request. Staff must manually confirm it; sending the guest an acknowledgement is not confirmation.
-- Pending requests expire **30 minutes after creation** unless staff confirms them. Store a server-generated `expires_at`; do not trust a client-provided expiry.
+- Pending requests expire unless staff confirms them. Store a server-generated `expires_at`; never trust a client-provided expiry. **Proposed two-tier rule (new; needs team approval at M0):**
+  - `starts_at` within **24 hours** of submission → `expires_at = created_at + 30 minutes`. This is the already-approved value, and it is the right one where it applies: the visit is imminent and staff are on shift.
+  - otherwise → `expires_at = least(created_at + 24 hours, starts_at − 4 hours)`. Advance requests get up to a day to be confirmed, and no hold survives to within 4 hours of service.
+  - Both branches keep `expires_at > created_at`, so the schema contract's `reservations_expiry_after_creation` check still holds. Keep the three values (30 min, 24 h, 4 h) as named constants in the reservation service; promote them to `restaurant_config` only if the team wants them tunable. A flat 30-minute deadline for every request is rejected — a booking submitted for three weeks out would expire before any staff member saw it.
 - Lifecycle: `pending → confirmed → seated → completed`. Terminal alternatives are `cancelled`, `no_show`, and `expired`. Define permitted transitions in the service layer and audit staff-triggered transitions.
 - The expiry worker is a cleanup mechanism, not the source of truth: availability and confirmation transactions must treat a pending request whose expiry has passed as inactive even if the worker is delayed.
 - Send a request-received email for pending requests and a separate confirmation email only after staff confirmation. Use a durable outbox/retry mechanism so transient email failures do not lose notifications.

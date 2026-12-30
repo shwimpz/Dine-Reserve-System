@@ -8,9 +8,23 @@
 | Decision | Approved value |
 |---|---|
 | Reservation confirmation | Manual staff confirmation |
-| Pending reservation expiry | 30 minutes |
+| Pending reservation expiry | 30 minutes for near-term requests; advance requests follow the proposed two-tier rule below |
 | Table assignment | A reservation may occupy multiple physical tables |
 | Backup retention | 30 days |
+
+### Proposed decisions from the plan consistency review (pending team approval at M0)
+
+These close the gaps found while reviewing the plan as a whole. Each is written as a concrete, buildable rule; none is applied to the running system. See [plan-consistency-review](plan-consistency-review.md) for the finding behind each row.
+
+| # | Decision | Proposed value |
+|---|---|---|
+| 1 | Pending expiry for advance requests | Two-tier: `starts_at` within 24 h → `created_at + 30 min`; otherwise `least(created_at + 24 h, starts_at − 4 h)` |
+| 2 | Slot grid | New `restaurant_config.slot_interval_minutes`; last seating = window close − `turn_duration_minutes` |
+| 3 | Table combination selection | Fewest tables → least excess capacity → ascending table name (no section preference in MVP) |
+| 4 | Operating-hours model | One row per service window; multiple rows per weekday; breaks are gaps between rows |
+| 5 | Runtime DB connections | Direct URL for interactive transactions, pooled URL for single-statement reads, verified at M0 |
+| 6 | Email sending domain and quota | Domain you control is required to send; verify Resend daily/monthly caps and budget a paid tier |
+| 7 | Outbox dispatch and scheduler quota | Send immediately after commit; low-frequency sweep retries; GitHub Actions scheduled workflow as QStash fallback |
 
 ## 2. Prevent overlapping reservations
 
@@ -90,7 +104,7 @@ Availability shown in the browser is advisory and must always be rechecked at su
 - Multi-table bookings block every assigned table for the full interval.
 - Concurrent attempts using different table combinations cannot create overlapping assignments.
 
-## 3. Manual confirmation and 30-minute expiry
+## 3. Manual confirmation and pending expiry
 
 ### Reservation lifecycle
 
@@ -102,7 +116,12 @@ Availability shown in the browser is advisory and must always be rechecked at su
 - `no_show`: guest did not arrive; no longer occupies capacity.
 - `expired`: staff did not confirm before the deadline; no longer occupies capacity.
 
-Add `expires_at timestamptz`. Set it server-side to creation time plus **30 minutes** for pending reservations.
+Add `expires_at timestamptz`, always set server-side. **Proposed two-tier rule (pending team approval at M0):**
+
+- `starts_at` within **24 hours** of submission → `expires_at = created_at + interval '30 minutes'`. This keeps the already-approved 30-minute value exactly where it belongs: imminent, scarce capacity with staff on shift.
+- otherwise → `expires_at = least(created_at + interval '24 hours', starts_at - interval '4 hours')`. Advance requests get up to a day to be confirmed, and no hold survives to within 4 hours of service.
+
+Both branches keep `expires_at > created_at`, satisfying `reservations_expiry_after_creation`. Keep the three values (30 min, 24 h, 4 h) as named constants in the reservation service; promote them to `restaurant_config` only if the team wants them tunable. A single fixed 30-minute deadline for every request is rejected: a booking submitted for three weeks out would expire before any staff member could act on it.
 
 ### Expiry behavior
 
@@ -116,11 +135,11 @@ Add `expires_at timestamptz`. Set it server-side to creation time plus **30 minu
 ### Staff confirmation flow
 
 1. Guest submits a booking request.
-2. Server validates availability and creates a pending reservation, table assignments, and 30-minute deadline.
+2. Server validates availability and creates a pending reservation, table assignments, and the server-computed expiry deadline described above.
 3. Send an acknowledgement email that clearly says the request is pending, not confirmed.
 4. Staff reviews the request in the admin dashboard and confirms or rejects/cancels it.
 5. On confirmation, atomically set status to `confirmed`, clear `expires_at`, and send the confirmation email.
-6. If no staff action occurs within 30 minutes, expire the request and release its tables.
+6. If no staff action occurs before the deadline, expire the request and release its tables.
 
 Use a durable outbox or equivalent retry mechanism so temporary email-provider failures do not lose notifications. Email processing must be idempotent.
 
@@ -132,13 +151,13 @@ Proposed logical schema; adapt names and types to the final Drizzle schema.
 |---|---|---|
 | `staff_users` | `id` UUID, `user_id` text, `approved_email`, `role`, `is_active`, timestamps | Nullable unique FK to Better Auth `user.id`; normalized unique approved email; role is owner or staff |
 | `tables` | `id`, `name`, `capacity`, `section`, `is_active`, timestamps | capacity > 0; unique table name |
-| `operating_hours` | weekday, open/close times, validity dates | weekday 0–6; allow multiple service windows |
+| `operating_hours` | weekday, open/close times, validity dates | **one row per service window**; multiple rows per weekday are allowed and a break is the gap between them; weekday 0–6; reject overlapping windows for the same weekday and validity range |
 | `closures` | start/end instants, reason, creator | end > start; full or partial closure |
 | `reservations` | guest details, party size, start/end, `local_date`, status, `expires_at` | party size > 0; end > start; valid status |
 | `reservation_tables` | `id`, `reservation_id`, `table_id`, `occupied_during`, `assigned_at`, `released_at` | UUID PK/FKs; partial unique active pair and partial GiST exclusion |
 | `notification_outbox` | `id`, `reservation_id`, `event_type`, `status`, `dedupe_key`, `attempt_count`, `next_attempt_at`, `created_at` | UUID FK; unique dedupe key |
 | `notification_attempts` | `id`, `outbox_id`, `attempt_no`, `delivery_status`, `provider_message_id`, `sanitized_error_code`, `attempted_at` | UUID FK; unique (outbox_id, attempt_no) |
-| `restaurant_config` | max party size, booking window, turn duration, timezone | Single-venue config; `Asia/Manila` |
+| `restaurant_config` | max party size, booking window, turn duration, **slot interval**, timezone | Single-venue config; `Asia/Manila`; `slot_interval_minutes` spaces offered start times and is independent of `turn_duration_minutes` |
 | `audit_log` | actor, action, entity type/ID, metadata, timestamp | Append-only from app; index entity and timestamp |
 | Better Auth tables | library-managed `user`, `session`, `account`, `verification` | Generated/migrated with Better Auth Drizzle schema |
 
@@ -149,7 +168,10 @@ Additional rules:
 - Index `reservations(local_date, starts_at)` for day availability, with a partial predicate matching capacity-occupying states.
 - Add unique `staff_users(user_id)` and `audit_log(entity_type, entity_id, created_at)` indexes.
 - Store UTC `timestamptz` instants and retain `local_date` as the Asia/Manila business date.
-- Define overnight service-window representation and test timezone conversion.
+- Overnight service windows are defined: `closes_at < opens_at` runs past midnight and belongs to the business date on which the window opens. Test the timezone conversion.
+- Slot generation: candidate starts on the `slot_interval_minutes` grid from each matching service window, with the last seating at `closes_at − turn_duration_minutes`. The full algorithm is in the master plan's availability engine.
+- Table combination selection is deterministic and shared by the advisory preview and the booking transaction: fewest tables, then least excess capacity, then ascending table name. Reject the request when no combination fits rather than returning an empty slot list.
+- Reject overlapping service windows for the same weekday and validity range in the service; the schema cannot express this as a simple constraint, so it needs a service-level test.
 - Create, update, and release table occupancy atomically with reservation state changes.
 - Decide whether pending reservations may be reassigned before confirmation; any reassignment must be transactional and overlap-safe.
 
@@ -195,7 +217,7 @@ Approved retention: **30 days**.
 1. Finalize the multi-table assignment model and verify Neon support for the required extension.
 2. Finalize Drizzle schema and migrations, including overlap-safe occupancy constraints.
 3. Implement transactional table selection, assignment, and booking conflict handling.
-4. Implement manual confirmation, 30-minute expiry, expiry worker, and durable email retry.
+4. Implement manual confirmation, the two-tier pending expiry, the expiry worker, and durable email retry.
 5. Implement server-side staff authorization and role checks.
 6. Implement encrypted nightly backups with 30-day retention and a verified restore procedure.
 7. Add unit, integration, concurrency, authorization, expiry-race, email-retry, and restore tests.
@@ -205,7 +227,7 @@ Approved retention: **30 days**.
 - A reservation can be assigned multiple physical tables atomically.
 - No physical table can have overlapping active occupancy, including concurrent booking attempts.
 - Adjacent bookings are allowed when end and start instants match.
-- Pending reservations hold assigned tables for at most 30 minutes unless staff confirms them.
+- Pending reservations hold their assigned tables for the duration of their expiry window — 30 minutes when the visit starts within 24 hours, otherwise until the earlier of 24 hours after submission and 4 hours before service — unless staff confirms them.
 - Expiry is deterministic, idempotent, race-safe, and releases all assigned tables.
 - Guest emails distinguish pending acknowledgement from actual confirmation.
 - Every admin operation verifies session, active staff membership, and role server-side.
@@ -216,11 +238,12 @@ Approved retention: **30 days**.
 ## 9. Remaining implementation details
 
 These are technical choices, not unresolved product decisions:
-- Choose the exact occupancy-table design so PostgreSQL can enforce the exclusion constraint without subqueries.
+- The occupancy-table design is fixed by the [schema contract](examples/schema-contract.sql); confirm it still matches the generated Better Auth schema at M1.
 - Verify `btree_gist` availability and migration permissions on the selected Neon setup.
-- Choose the scheduled worker and retry policy for expiry and transactional email outbox processing.
-- Define table-combination selection (minimum excess capacity, preferred sections, deterministic tie-breaking).
+- Confirm the outbox sweep cadence fits the chosen scheduler's quota; the dispatch model itself is proposed in §1.
+- Table-combination selection is specified in §4; section preference is deliberately left out of MVP.
 - Define restore objectives and access controls for backup encryption keys.
+- Run the M0 verification gates added by the consistency review: direct-URL interactive transaction, Resend quotas and sending domain, scheduler cadence.
 
 
 ## 10. Traceability: which existing repository documents this proposal improves
@@ -271,9 +294,9 @@ No performance budget or rendering strategy is being changed by this proposal. T
 
 ### E. README — `README.md`
 
-The current README contains only a title and a placeholder sentence. It does not yet document setup, architecture, environment variables, migrations, local development, testing, deployment, or operations. This proposal does not rewrite the README, but the project should replace the placeholder with a proper developer handover once implementation begins. The final README should link to `plan.md`, `plan-auth.md`, `plan-database.md`, `plan-performance.md`, and this architecture decision document.
+The README now documents the project's objectives, the proposed stack, the document index and the current architecture decisions. It still lacks setup, environment variables, migrations, local development, testing, deployment and operations runbooks; that developer handover remains due once implementation begins, and M6 lists it as a deliverable. The final README should link to `plan.md`, `plan-auth.md`, `plan-database.md`, `plan-performance.md`, and this architecture decision document.
 
 ### F. Consistency review
 
-The original traceability tables above describe the pre-revision baseline, not alternative implementation instructions. The current plans and ERD use the same proposed [schema contract](examples/schema-contract.sql). See the [schema consistency audit](schema-consistency-audit.md) for remaining validation gates. Keep the existing performance targets and approved expiry/retention decisions unchanged.
+The original traceability tables above describe the pre-revision baseline, not alternative implementation instructions. Where they mention a flat "30-minute" expiry, that value has since been refined into the two-tier rule in §3; the tables are retained as a record of what this proposal corrected at the time. The current plans and ERD use the same proposed [schema contract](examples/schema-contract.sql). See the [schema consistency audit](schema-consistency-audit.md) for remaining validation gates. Keep the existing performance targets and approved expiry/retention decisions unchanged.
 

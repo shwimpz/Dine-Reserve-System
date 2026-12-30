@@ -16,7 +16,7 @@ Dine Reserve System is a web-based reservation platform for a single restaurant 
 
 ### Scope and agreed decisions
 
-Single venue; no customer accounts, payment processing, multi-restaurant tenancy or native mobile application in MVP. Keep manual staff confirmation, a 30-minute pending hold, multi-table assignment and encrypted backups with 30-day retention. A guest acknowledgement is not a confirmed reservation. Retention and future configurability changes require separate team agreement.
+Single venue; no customer accounts, payment processing, multi-restaurant tenancy or native mobile application in MVP. Keep manual staff confirmation, a pending hold with a two-tier expiry (30 minutes for visits starting within 24 hours; otherwise 24 hours after submission or 4 hours before service, whichever comes first), multi-table assignment and encrypted backups with 30-day retention. A guest acknowledgement is not a confirmed reservation. Retention and future configurability changes require separate team agreement.
 
 ## 2. Architecture style
 
@@ -67,7 +67,7 @@ The browser never receives database credentials, OAuth client secrets or email A
 | Validation | Zod | Validate untrusted form data, request parameters and service inputs. |
 | Database | PostgreSQL on Neon | Relational integrity, transactions, row locking, range exclusion constraints and managed hosting. |
 | Query/migrations | Drizzle ORM + Drizzle Kit | Typed parameterized queries; reviewed SQL migrations, including custom SQL for overlap constraints. |
-| DB connectivity | Neon serverless WebSocket driver + Drizzle Neon adapter | Interactive transactions for locking, rechecking and assigning tables in one transaction. Do not substitute HTTP-only non-interactive queries for booking writes. Verify supported driver versions at M0. |
+| DB connectivity | Neon serverless WebSocket driver + Drizzle Neon adapter, on **two named connection paths** | Interactive transactions for locking, rechecking and assigning tables in one transaction use the **direct (non-pooled) URL**; advisory availability, list pages and auth lookups use the **pooled URL**. Do not substitute HTTP-only non-interactive queries for booking writes. Verify driver versions and that the direct URL holds a multi-statement locked transaction at M0. |
 | Identity | Better Auth + Google OAuth, Drizzle adapter | Reuse maintained OAuth/session handling, avoid custom password storage and keep identity in PostgreSQL. |
 | Authorization | Application-owned staff role checks | Active staff membership and owner/staff permission checks on every protected operation. |
 | Rate limits | Upstash Redis + rate-limit library | Distributed request throttling, not reservation storage or authoritative availability. |
@@ -255,11 +255,13 @@ For application errors use stable categories such as VALIDATION_ERROR, FORBIDDEN
 
 1. Guest visits /book; public rendering loads date/party-size inputs and requests advisory slots.
 2. Submission calls createReservation. Validate and throttle, start interactive database transaction, recheck rules, expire overdue conflicting pending holds, lock venue inventory and candidate tables under the proposed common lock order, and claim every required table.
-3. Commit pending reservation (30-minute expiry) and notification outbox together. Show /book/received; do not say confirmed. The worker sends acknowledgement.
+3. Commit the pending reservation (server-computed two-tier expiry) and notification outbox together. Show /book/received; do not say confirmed. Send the acknowledgement immediately after commit; the sweep only retries failures.
 4. Authorized staff opens /admin/reservations/[id], then confirms before expiry through transitionReservation. Atomic conditional transition clears expiry and writes confirmation notification; expired requests cannot be confirmed.
 5. Staff later marks seated/completed or handles cancellation/no-show according to valid transitions. Release all relevant occupancy and invalidate availability after state changes.
 
-For scheduled work, propose a short-interval QStash schedule (target 1–5 minutes, subject to quota and capacity validation). The job is only cleanup/retry: expiry semantics are enforced by database time on every relevant request, regardless of scheduler delay. Do not rely on once-daily free hosting cron for timely cleanup. Measure notification latency and backlog, and choose the appropriate plan or alternate scheduler if a free tier cannot meet the target.
+**Outbox dispatch (proposed):** send each notification **immediately after the booking transaction commits**, leaving the row `pending` on failure. A low-frequency sweep then retries whatever is still pending, so guest-facing email latency never depends on the scheduler — target: acknowledgement dispatched within 60 seconds of submission.
+
+**Scheduled work (proposed):** run the signed sweep on QStash at a **quota-safe cadence**. Verify the plan's daily message limit at M0 before choosing an interval: a 1–5 minute schedule is 288–1,440 triggers/day and will exceed most free tiers. Because expiry semantics are enforced by database time on every relevant request, correctness never depends on sweep frequency, so start at 15–30 minutes and shorten only if backlog metrics say so. **Fallback:** a GitHub Actions scheduled workflow calling the same signed endpoint (5-minute minimum interval, no extra vendor, quota already budgeted). Do not rely on once-daily free hosting cron for timely cleanup. Measure notification latency and backlog, and pick the plan or scheduler that meets the target.
 
 ## 9. Why this design over alternatives
 
@@ -279,7 +281,7 @@ For scheduled work, propose a short-interval QStash schedule (target 1–5 minut
 - **M3–M4:** build staff dashboard and owner settings, audit transitions and role-denied requests.
 - **M5–M6:** test overlap races, expired holds, email retry, backup restoration, accessibility and slow-mobile performance. Confirm operational quotas and hosting eligibility before launch.
 
-Open choices for team review: exact supported framework version and hosting plan; first-login allowlist mechanism; worker scheduling quota and retry policy; occupancy buffer and active/history migration design; recovery objectives. No implementation or build/test results are claimed in this proposal.
+Open choices for team review: exact supported framework version and hosting plan; first-login allowlist mechanism; worker scheduling quota and retry policy; occupancy buffer and active/history migration design; recovery objectives. **Additional gates added by the plan consistency review:** approve the seven proposed decisions in [recommended-architecture-fixes](recommended-architecture-fixes.md) §1, verify the direct-URL interactive transaction at M0, verify Resend daily/monthly quotas and sending-domain setup, and confirm the QStash cadence fits its quota (or switch to the GitHub Actions fallback). No implementation or build/test results are claimed in this proposal.
 
 ## 11. Technical references
 
