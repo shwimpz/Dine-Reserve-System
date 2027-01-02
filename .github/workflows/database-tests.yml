@@ -1,0 +1,48 @@
+name: Database tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    name: PostgreSQL 17 schema and booking checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: dine_test
+          POSTGRES_PASSWORD: disposable-ci-only
+        options: >-
+          --health-cmd "pg_isready -U postgres -d dine_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Use the container's matching psql client and local socket. No exposed port or Neon credentials.
+      - name: Copy SQL fixtures into the disposable database container
+        run: docker cp docs/examples "${{ job.services.postgres.id }}:/tmp/examples"
+
+      - name: Check schema constraints and reservation history
+        run: >-
+          docker exec -u postgres "${{ job.services.postgres.id }}"
+          psql -X -v ON_ERROR_STOP=1 -d dine_test
+          -f /tmp/examples/schema-contract-test.sql
+
+      - name: Check overlap prevention and multi-table rollback
+        run: >-
+          docker exec -u postgres "${{ job.services.postgres.id }}"
+          psql -X -v ON_ERROR_STOP=1 -d dine_test
+          -f /tmp/examples/btree-gist-demo.sql
