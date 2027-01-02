@@ -18,7 +18,10 @@ Scale reality: ~50–100 bookings/day ≈ 36k rows/year → 1 GB is decades of d
   - `MIGRATOR_URL` — DDL rights, used only by `drizzle-kit migrate` in CI.
   - `APP_URL` — `SELECT/INSERT/UPDATE/DELETE` only, `CREATE` revoked. App can never alter schema even if compromised.
 - **TLS enforced** (Neon default). Credentials only in Vercel env vars — never repo, never client bundle, never logs. Rotate on leak/staff change.
-- **Pooled TLS connection string supplied by Neon** for runtime — Vercel serverless spawns many short-lived functions; direct connections would exhaust the ~105 limit.
+- **Two runtime connection paths** (this replaces the earlier "pooled string for everything" wording, which contradicted the interactive-transaction requirement in [btree_gist integration](docs/btree-gist-integration.md)):
+  - **Transaction path** — booking, expiry, staff transitions and inventory/config writes hold one interactive transaction from `SELECT FOR UPDATE` to commit, so they need a single backend session. Use the **direct (non-pooled) TLS URL with the WebSocket serverless driver**. Single-venue volume costs a handful of connections, well inside the ~105 direct limit.
+  - **Read path** — advisory availability, list pages and auth lookups are single-statement reads and may use the **pooled TLS URL** (Neon's built-in pooler, ~10k connections).
+  - **M0 verification gate:** prove the chosen driver/string pair holds a multi-statement transaction that locks, re-reads and rolls back. If the pooled URL cannot hold it, the direct URL is the fallback for the transaction path — never fall back to non-interactive HTTP queries for booking writes.
 - **No direct DB exposure to the browser** — all access through server actions with `getSession()` + role checks.
 
 ### Query layer
@@ -57,7 +60,7 @@ CREATE INDEX idx_res_active_window
 - Integration-tested in M6: N parallel booking attempts → exactly 1 success.
 
 ### Connections & performance
-- Runtime = pooled Neon connection and transaction-capable driver (see the technology stack). Keep locks and writes on a single interactive DB transaction.
+- Runtime = WebSocket serverless driver on **two connection paths** (direct URL for interactive transactions, pooled URL for single-statement reads — see §1). Keep locks and writes on a single interactive DB transaction.
 - **No keep-alive polling** — each connection resets the 5-min suspend timer; polling would burn the 100 CU-hours. Nightly backup = a few min/day, negligible.
 - Compute: 0.25 CU plenty; free autoscale to 2 CU covers Friday-dinner peaks.
 - **No data-caching layer** (Redis for data) — config tables fit in function memory; Upstash is for rate-limiting only. Add caching only if `EXPLAIN ANALYZE` shows pain.
@@ -87,7 +90,7 @@ The diagram includes the previously proposed reservation, staff, identity, inven
 - `reservations`: guest/request data, party size, status, UTC `starts_at`/`ends_at`, Manila `local_date`, server-generated `created_at` and `expires_at`, plus lifecycle timestamps as needed.
 - `reservation_tables`: one assignment row per physical table, with `reservation_id`, `table_id`, a stored `tstzrange`, and a proposed `released_at` marker to preserve historical assignments without blocking capacity. The concrete proposal uses an assignment UUID and a partial unique active reservation/table pair.
 - `staff_users`: Better Auth user reference, role (`owner` or `staff`), active/disabled state, and any staff-specific metadata. Do not treat the Better Auth identity table as the authorization allowlist.
-- Keep `operating_hours`, `closures`, `tables`, `restaurant_config`, and `audit_log` as distinct domain tables. Better Auth continues to manage its own identity/session/account tables.
+- Keep `operating_hours`, `closures`, `tables`, `restaurant_config`, and `audit_log` as distinct domain tables. `operating_hours` stores one row per service window so several rows per weekday express a break as a gap between rows; `restaurant_config` carries `slot_interval_minutes` alongside `turn_duration_minutes` so slot spacing and occupancy length stay independent. Better Auth continues to manage its own identity/session/account tables.
 
 ### Prevent overlapping table assignments in PostgreSQL
 
@@ -141,10 +144,10 @@ Use half-open ranges (`[)`) when constructing `occupied_during`, so one booking 
 ### Transaction and lifecycle rules
 
 1. Begin an interactive Drizzle transaction; under the proposed singleton venue-inventory lock, obtain a fresh DB clock and release overdue pending claims transactionally.
-2. Calculate candidate table combinations and lock chosen table rows in deterministic order, using the shared lock order in the integration proposal.
+2. Calculate candidate tables (single tables or sets sharing one non-null `tables.table_group_id`) and lock chosen table rows in deterministic order, using the shared lock order in the integration proposal.
 3. Recheck closures, operating hours, active reservations, table capacity and effective occupancy ranges inside the transaction.
-4. Insert the reservation and every required `reservation_tables` row atomically. Let the exclusion constraint arbitrate any remaining race; translate a conflict into a clear “slot just taken” response.
-5. A reservation is `pending` until a staff member confirms it. Set `expires_at = created_at + interval '30 minutes'` on the server.
+4. Under lock, apply [the notice and expiry rules](plan.md#reservation-lifecycle-and-confirmation) with one server timestamp. For pending requests enforce `created_at < expires_at < starts_at`. Reject an ineligible slot before writing.
+5. Insert the reservation and every required `reservation_tables` row atomically. Let the exclusion constraint arbitrate any remaining race; translate a conflict into a clear “slot just taken” response.
 6. Expiry processing uses a conditional update (for example, only transition rows still `pending` and already expired) so it cannot overwrite a concurrent staff confirmation. Availability must ignore expired pending requests even before the cleanup worker runs.
 7. Cancellation, expiry, completion, and no-show transitions must mark every active assignment released in the same transaction under the proposed history-preserving design. `seated` reservations continue to occupy their assigned tables.
 
@@ -155,6 +158,7 @@ Use the status set `pending`, `confirmed`, `seated`, `completed`, `cancelled`, `
 - Retain an active reservation lookup index suitable for `local_date`, start/end filtering, and status filtering, but verify its usefulness with `EXPLAIN ANALYZE` against the actual query.
 - Do not create the obsolete unique `reservations(table_id, starts_at)` index for a fresh implementation. If it was ever applied, remove it only after the assignment-based constraint is verified.
 - Add indexes for `reservation_tables.reservation_id` and `reservation_tables.table_id` as required by foreign-key joins and assignment cleanup. The GiST exclusion constraint supplies its own supporting index.
+- Add `notification_outbox (next_attempt_at) WHERE status = 'pending'` so the expiry/outbox sweep reads its backlog without scanning delivered rows.
 - Enforce `staff_users.approved_email` unique and normalized; enforce nullable unique `staff_users.user_id` referencing Better Auth `user.id` (text).
 
 ### Notifications and backup recovery

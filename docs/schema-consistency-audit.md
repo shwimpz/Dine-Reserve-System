@@ -28,7 +28,7 @@ Addresses [UAZeus's merge review](https://github.com/shwimpz/Dine-Reserve-System
 - Operating hours weekday 0 = Sunday; closes_at earlier than opens_at means next-day closing. No row means closed. Validate overlapping service windows in the service.
 - Exact Better Auth-generated types/physical names and installed extension privileges must be verified at M1. Auth fixtures deliberately do not mimic full Better Auth internals.
 - Enforce state transitions, actual capacity, at least one active assignment, correct occupancy range, lock order, idempotency request matching, audit, cleanup and outbox consistency in the transactional service. Constraints alone do not enforce these cross-row rules.
-- Restrict append-only audit privileges, define notification event/status vocabulary and retry policy, decide seated overrun/cleanup buffer, and preserve approved manual confirmation, 30-minute expiry and 30-day retention. Configurability requests are separate review items.
+- Restrict append-only audit privileges, define notification event/status vocabulary and retry policy, decide seated overrun/cleanup buffer, and preserve approved manual confirmation, 30-day retention and the [proposed booking rules](../plan.md#reservation-lifecycle-and-confirmation) subject to M0 review.
 
 ## Required verification
 

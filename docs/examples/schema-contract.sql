@@ -19,6 +19,8 @@ CREATE TABLE tables (
   name text NOT NULL UNIQUE,
   capacity integer NOT NULL CHECK (capacity > 0),
   section text,
+  -- Owner-defined group label. NULL allows standalone use only. Validate membership in the booking service.
+  table_group_id text CHECK (table_group_id IS NULL OR table_group_id ~ '^[A-Z0-9_-]+$'),
   is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -28,7 +30,10 @@ CREATE TABLE restaurant_config (
   timezone text NOT NULL CHECK (timezone = 'Asia/Manila'),
   max_party_size integer NOT NULL CHECK (max_party_size > 0),
   booking_window_days integer NOT NULL CHECK (booking_window_days > 0),
-  turn_duration_minutes integer NOT NULL CHECK (turn_duration_minutes > 0)
+  -- turn_duration_minutes = how long a table stays occupied; slot_interval_minutes =
+  -- spacing of offered start times. They may differ (e.g. 30-minute slots, 90-minute turn).
+  turn_duration_minutes integer NOT NULL CHECK (turn_duration_minutes > 0),
+  slot_interval_minutes integer NOT NULL CHECK (slot_interval_minutes > 0)
 );
 -- At most one row. Seed exactly one with team-approved settings at M1; forbid app deletion.
 CREATE UNIQUE INDEX restaurant_config_singleton ON restaurant_config ((true));
@@ -41,7 +46,11 @@ CREATE TABLE operating_hours (
   valid_from date NOT NULL,
   valid_to date CHECK (valid_to >= valid_from)
 );
--- close < open means next calendar day; weekday 0 = Sunday. No row means closed.
+-- One row = one service window. Several rows per weekday are allowed; a break is a
+-- gap between rows, and no row for a weekday means closed. closes_at < opens_at means
+-- the window runs past midnight into the next calendar day and belongs to the business
+-- date on which it opens. weekday 0 = Sunday. Overlapping windows for the same weekday
+-- and validity range are rejected in the service (see plan.md, availability engine).
 CREATE TABLE closures (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   created_by_staff_id uuid NOT NULL REFERENCES staff_users(id) ON DELETE RESTRICT,
@@ -62,7 +71,7 @@ CREATE TABLE reservations (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   expires_at timestamptz,
   idempotency_key text NOT NULL UNIQUE,
-  CONSTRAINT reservations_pending_expiry CHECK (status <> 'pending' OR expires_at IS NOT NULL),
+  CONSTRAINT reservations_pending_expiry CHECK (status <> 'pending' OR (expires_at IS NOT NULL AND expires_at < starts_at)),
   CONSTRAINT reservations_expiry_after_creation CHECK (expires_at IS NULL OR expires_at > created_at)
 );
 CREATE INDEX idx_res_active_window ON reservations (local_date, starts_at, ends_at)
@@ -138,4 +147,10 @@ CREATE TABLE notification_attempts (
   attempted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (outbox_id, attempt_no)
 );
+CREATE INDEX notification_attempts_outbox_idx ON notification_attempts (outbox_id);
+
+-- Backlog sweep: read pending rows by due time without scanning delivered rows.
+CREATE INDEX notification_outbox_pending_idx
+  ON notification_outbox (next_attempt_at)
+  WHERE status = 'pending';
 

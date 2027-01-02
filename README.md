@@ -41,13 +41,16 @@ The repository currently contains the planning and architecture documents:
 - [Authentication plan](plan-auth.md) — Google OAuth, staff authorization, roles, and session security.
 - [Performance plan](plan-performance.md) — low-bandwidth performance budgets, rendering, caching, and availability correctness.
 - [Recommended architecture fixes](docs/recommended-architecture-fixes.md) — consolidated design decisions, implementation order, and acceptance criteria.
+- [Plan consistency review](docs/plan-consistency-review.md) — six cross-document gaps found before implementation, the fixes written into the plans, and the decisions awaiting team approval.
 
 ## Current architecture decisions
 
 - Single venue; public guests do not need accounts.
 - Staff sign in with Google through Better Auth.
 - Staff manually confirm reservation requests.
-- Pending requests expire after 30 minutes unless confirmed.
+- Proposed [booking rules](plan.md#reservation-lifecycle-and-confirmation) require two hours of notice. For visits within 24 hours, the 30-minute clock begins at submission or reopening. Advance requests use a separate deadline.
+- Operating hours are stored one row per service window; a break is a gap between rows.
+- Slot generation and table selection are deterministic: a configurable slot interval, last seating at close minus turn duration, then compatible tables chosen fewest-first, then tightest fit, then by name.
 - A reservation may require multiple physical tables.
 - PostgreSQL transaction checks and a proposed GiST exclusion constraint prevent overlapping unreleased assignments for the same physical table; `btree_gist` enables equality comparison of table IDs within the GiST constraint.
 - Encrypted backups are stored outside the source repository with 30-day retention.
