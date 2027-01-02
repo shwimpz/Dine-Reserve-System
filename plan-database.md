@@ -144,10 +144,10 @@ Use half-open ranges (`[)`) when constructing `occupied_during`, so one booking 
 ### Transaction and lifecycle rules
 
 1. Begin an interactive Drizzle transaction; under the proposed singleton venue-inventory lock, obtain a fresh DB clock and release overdue pending claims transactionally.
-2. Calculate candidate table combinations and lock chosen table rows in deterministic order, using the shared lock order in the integration proposal.
+2. Calculate candidate tables (single tables or sets sharing one non-null `tables.table_group_id`) and lock chosen table rows in deterministic order, using the shared lock order in the integration proposal.
 3. Recheck closures, operating hours, active reservations, table capacity and effective occupancy ranges inside the transaction.
-4. Insert the reservation and every required `reservation_tables` row atomically. Let the exclusion constraint arbitrate any remaining race; translate a conflict into a clear “slot just taken” response.
-5. A reservation is `pending` until a staff member confirms it. Set `expires_at` on the server using the two-tier rule: `created_at + interval '30 minutes'` when `starts_at` is within 24 hours, otherwise `least(created_at + interval '24 hours', starts_at - interval '4 hours')`. Both branches keep `expires_at > created_at`, so `reservations_expiry_after_creation` still holds.
+4. Under lock, apply [the notice and expiry rules](plan.md#reservation-lifecycle-and-confirmation) with one server timestamp. For pending requests enforce `created_at < expires_at < starts_at`. Reject an ineligible slot before writing.
+5. Insert the reservation and every required `reservation_tables` row atomically. Let the exclusion constraint arbitrate any remaining race; translate a conflict into a clear “slot just taken” response.
 6. Expiry processing uses a conditional update (for example, only transition rows still `pending` and already expired) so it cannot overwrite a concurrent staff confirmation. Availability must ignore expired pending requests even before the cleanup worker runs.
 7. Cancellation, expiry, completion, and no-show transitions must mark every active assignment released in the same transaction under the proposed history-preserving design. `seated` reservations continue to occupy their assigned tables.
 

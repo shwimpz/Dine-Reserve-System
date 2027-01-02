@@ -48,9 +48,9 @@ The repository currently contains the planning and architecture documents:
 - Single venue; public guests do not need accounts.
 - Staff sign in with Google through Better Auth.
 - Staff manually confirm reservation requests.
-- Pending requests expire unless confirmed, using a proposed two-tier deadline: 30 minutes when the visit starts within 24 hours, otherwise 24 hours after submission or 4 hours before service, whichever comes first.
+- Proposed [booking rules](plan.md#reservation-lifecycle-and-confirmation) require two hours of notice. For visits within 24 hours, the 30-minute clock begins at submission or reopening. Advance requests use a separate deadline.
 - Operating hours are stored one row per service window; a break is a gap between rows.
-- Slot generation and table selection are deterministic: a configurable slot interval, last seating at close minus turn duration, then tables chosen fewest-first, then tightest fit, then by name.
+- Slot generation and table selection are deterministic: a configurable slot interval, last seating at close minus turn duration, then compatible tables chosen fewest-first, then tightest fit, then by name.
 - A reservation may require multiple physical tables.
 - PostgreSQL transaction checks and a proposed GiST exclusion constraint prevent overlapping unreleased assignments for the same physical table; `btree_gist` enables equality comparison of table IDs within the GiST constraint.
 - Encrypted backups are stored outside the source repository with 30-day retention.

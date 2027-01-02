@@ -42,6 +42,7 @@ erDiagram
         text name UK
         integer capacity
         text section
+        text table_group_id "nullable"
         boolean is_active
         timestamptz created_at
         timestamptz updated_at

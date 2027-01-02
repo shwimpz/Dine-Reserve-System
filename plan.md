@@ -53,7 +53,7 @@ Browser ── public booking pages (SSR/SSG, SEO)
 | Table | Purpose |
 |---|---|
 | `staff_users` | Google allowlist, roles (`owner` / `staff`) |
-| `tables` | Physical tables: capacity, section, active flag |
+| `tables` | Physical tables: capacity, section, optional table_group_id, active flag |
 | `operating_hours` | Service windows: **one row per window** (weekday, open/close, validity range); a break is a gap between rows |
 | `closures` | Holidays, private events, maintenance blackouts |
 | `reservations` | Core bookings with status lifecycle and expiry |
@@ -71,21 +71,21 @@ Browser ── public booking pages (SSR/SSG, SEO)
 Slot generation is a pure function of configuration, operating hours, closures and active assignments:
 
 1. Select `operating_hours` rows whose `weekday` matches the Asia/Manila weekday of the requested `local_date` and whose `valid_from`/`valid_to` range covers it. **One row = one service window**; several rows may exist for the same weekday (a break is simply a gap between rows) and no row means closed. A window with `closes_at < opens_at` runs past midnight and belongs to the business date on which it opens.
-2. Emit candidate starts on the `restaurant_config.slot_interval_minutes` grid from the window's `opens_at`, with the last seating at `closes_at − turn_duration_minutes` so every booking fits inside the window.
+2. Emit candidate starts on the `restaurant_config.slot_interval_minutes` grid from the window's `opens_at`, with the last seating at `closes_at − turn_duration_minutes` so every booking fits inside the window. Filter out starts that fail the lead time or staff review window in §7.
 3. Subtract `closures` whose instant range overlaps the candidate's full occupancy interval `[starts_at, starts_at + turn_duration_minutes)`.
 4. Fetch active assignment ranges joined to reservations, including ranges crossing midnight; ignore overdue pending holds for the advisory result.
 5. A table is free for a candidate when no unreleased `occupied_during` overlaps that interval; the booking transaction repeats this check under lock.
 6. Match the requested party size to a table combination using the rule below.
 7. Return free slots; keep the matching logic in pure TypeScript so it is unit-testable.
 
-**Table combination selection (deterministic).** The same function serves the advisory preview and the booking transaction, so a slot shown to a guest and a slot committed in the database cannot disagree:
+**Table selection.** Use the same rules in the preview and the locked transaction. Availability may change between them.
 
 1. Reject `party_size > restaurant_config.max_party_size` up front; consider only `tables.is_active = true`.
-2. Keep combinations whose summed capacity is ≥ `party_size`.
+2. A single table can stand alone. Combine tables only when all share one non-null `table_group_id`. Owners assign the same group only if every subset can physically seat one party together. Leave unverified tables ungrouped. Keep only sets with enough seats.
 3. Order the survivors by (a) fewest tables — fewer tables set and cleared, more capacity left for others — then (b) least excess capacity (`sum(capacity) − party_size`), then (c) ascending `tables.name` as the stable tie-break.
 4. Section preference is deliberately **not** used in MVP: it would need its own configuration and would break the deterministic ordering above.
 
-If no combination fits, return a party-size error rather than an empty slot list.
+If no compatible arrangement in the active inventory can seat the party, explain the capacity limit. If it could fit but those tables are occupied, omit that time and offer alternatives. Under the inventory lock, recheck group membership, availability and capacity before assigning any table. Reject group edits that would invalidate an unreleased assignment.
 
 ### Double-booking prevention
 
@@ -140,10 +140,10 @@ This section supersedes any conflicting reservation details in earlier sections 
 ### Reservation lifecycle and confirmation
 
 - A guest submission creates a `pending` request. Staff must manually confirm it; sending the guest an acknowledgement is not confirmation.
-- Pending requests expire unless staff confirms them. Store a server-generated `expires_at`; never trust a client-provided expiry. **Proposed two-tier rule (new; needs team approval at M0):**
-  - `starts_at` within **24 hours** of submission → `expires_at = created_at + 30 minutes`. This is the already-approved value, and it is the right one where it applies: the visit is imminent and staff are on shift.
-  - otherwise → `expires_at = least(created_at + 24 hours, starts_at − 4 hours)`. Advance requests get up to a day to be confirmed, and no hold survives to within 4 hours of service.
-  - Both branches keep `expires_at > created_at`, so the schema contract's `reservations_expiry_after_creation` check still holds. Keep the three values (30 min, 24 h, 4 h) as named constants in the reservation service; promote them to `restaurant_config` only if the team wants them tunable. A flat 30-minute deadline for every request is rejected — a booking submitted for three weeks out would expire before any staff member saw it.
+- **Proposed booking deadlines (M0 review).** Use the database clock after acquiring the inventory lock. Apply the same rules to previews. Require at least two hours between submission and seating. Exactly two hours qualifies.
+  - For visits up to and including 24 hours away, start the 30-minute review period at submission if open, otherwise at the next opening. Use Asia/Manila service windows including overnight hours, breaks and closures. Opening is inclusive and closing exclusive. Use elapsed minutes once the period begins.
+  - For visits more than 24 hours away, use `least(created_at + 24 hours, starts_at − 4 hours)` even if submitted while closed.
+  - Require a service opening or open period before the deadline and `created_at < expires_at < starts_at`. If either check fails, omit that slot and reject stale submissions without holding tables. Save the deadline once on the server. At the deadline, expiry wins over confirmation.
 - Lifecycle: `pending → confirmed → seated → completed`. Terminal alternatives are `cancelled`, `no_show`, and `expired`. Define permitted transitions in the service layer and audit staff-triggered transitions.
 - The expiry worker is a cleanup mechanism, not the source of truth: availability and confirmation transactions must treat a pending request whose expiry has passed as inactive even if the worker is delayed.
 - Send a request-received email for pending requests and a separate confirmation email only after staff confirmation. Use a durable outbox/retry mechanism so transient email failures do not lose notifications.

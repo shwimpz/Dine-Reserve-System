@@ -19,6 +19,8 @@ CREATE TABLE tables (
   name text NOT NULL UNIQUE,
   capacity integer NOT NULL CHECK (capacity > 0),
   section text,
+  -- Owner-defined group label. NULL allows standalone use only. Validate membership in the booking service.
+  table_group_id text CHECK (table_group_id IS NULL OR table_group_id ~ '^[A-Z0-9_-]+$'),
   is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -69,7 +71,7 @@ CREATE TABLE reservations (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   expires_at timestamptz,
   idempotency_key text NOT NULL UNIQUE,
-  CONSTRAINT reservations_pending_expiry CHECK (status <> 'pending' OR expires_at IS NOT NULL),
+  CONSTRAINT reservations_pending_expiry CHECK (status <> 'pending' OR (expires_at IS NOT NULL AND expires_at < starts_at)),
   CONSTRAINT reservations_expiry_after_creation CHECK (expires_at IS NULL OR expires_at > created_at)
 );
 CREATE INDEX idx_res_active_window ON reservations (local_date, starts_at, ends_at)

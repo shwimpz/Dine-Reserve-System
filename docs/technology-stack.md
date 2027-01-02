@@ -16,7 +16,7 @@ Dine Reserve System is a web-based reservation platform for a single restaurant 
 
 ### Scope and agreed decisions
 
-Single venue; no customer accounts, payment processing, multi-restaurant tenancy or native mobile application in MVP. Keep manual staff confirmation, a pending hold with a two-tier expiry (30 minutes for visits starting within 24 hours; otherwise 24 hours after submission or 4 hours before service, whichever comes first), multi-table assignment and encrypted backups with 30-day retention. A guest acknowledgement is not a confirmed reservation. Retention and future configurability changes require separate team agreement.
+Single venue; no customer accounts, payment processing, multi-restaurant tenancy or native mobile application in MVP. Keep manual staff confirmation, the [proposed booking deadlines](../plan.md#reservation-lifecycle-and-confirmation), compatible multi-table assignment and encrypted backups with 30-day retention. A guest acknowledgement is not a confirmed reservation. Retention and future configurability changes require separate team agreement.
 
 ## 2. Architecture style
 
@@ -97,7 +97,7 @@ Logical model (see [database plan](../plan-database.md) for constraints and migr
 | --- | --- |
 | Better Auth user, session, account and any required library tables | Identity, connected Google identity and revocable session data. Migrate the schema generated for the actual Better Auth version. |
 | staff_users | UUID PK, normalized unique approved_email, nullable unique text user_id referencing Better Auth user.id, active status and role. |
-| tables | Physical tables, capacity, section and active state. |
+| tables | Physical tables, capacity, section, optional table group and active state. |
 | operating_hours, closures, restaurant_config | Service windows, exceptions, booking limits and Asia/Manila time rules. |
 | reservations | Guest contact data, party size, business date, UTC start/end, state and expiry deadline. |
 | reservation_tables | Independent UUID PK, UUID reservation_id/table_id FKs, occupied_during tstzrange, assigned_at and nullable released_at. |
@@ -215,7 +215,7 @@ Parenthesized Next.js route groups organize code without changing URL paths; bra
 | /admin | Active staff/owner | Dashboard overview of arrivals and pending requests. |
 | /admin/reservations | Active staff/owner | Date/status filters, calendar and reservation list. |
 | /admin/reservations/[id] | Active staff/owner | Details and allowed state transitions. |
-| /admin/tables | Owner | Table inventory, capacity and active status. |
+| /admin/tables | Owner | Table inventory, group membership, capacity and active status. |
 | /admin/hours | Owner | Operating hours and service windows. |
 | /admin/closures | Owner | Holiday and temporary closure management. |
 | /admin/settings | Owner | Restaurant configuration and booking limits. |

@@ -11,8 +11,8 @@ Six gaps surfaced while reading the plan as a whole rather than one document at 
 
 | # | Finding | Where it appeared | Fix (written into) | Status |
 |---|---|---|---|---|
-| 1 | A flat 30-minute pending expiry made advance booking impossible: a request submitted for three weeks out expired before any staff member could see it | `plan.md` §7, `recommended-architecture-fixes` §3, `btree-gist-integration` §6, `README.md` | Two-tier deadline — 30 minutes when the visit starts within 24 hours, otherwise `least(created_at + 24 h, starts_at − 4 h)` | **Needs team approval** |
-| 2 | The availability engine had no slot-generation algorithm and no table-combination rule, and `restaurant_config` had no slot interval | `plan.md` §3, `recommended-architecture-fixes` §4/§9, `schema-contract.sql` | Slot grid on the new `slot_interval_minutes`, last seating at close − turn duration; combinations ordered fewest tables → least excess capacity → name | **Needs team approval** |
+| 1 | A request could expire while staff were off duty | [Master plan §7](../plan.md#reservation-lifecycle-and-confirmation) | Two hours of notice, 30 minutes from submission or reopening for near-term requests, separate advance deadline | **Needs team approval** |
+| 2 | The availability engine had no slot-generation algorithm and no table-combination rule, and `restaurant_config` had no slot interval | `plan.md` §3, `recommended-architecture-fixes` §4/§9, `schema-contract.sql` | Slot grid on the new `slot_interval_minutes`, last seating at close − turn duration; compatible combinations ordered fewest tables → least excess capacity → name | **Needs team approval** |
 | 3 | `plan.md` promised "break windows" and `recommended-architecture-fixes` promised "multiple service windows", but the schema had a single open/close pair per row | `plan.md` §3, `recommended-architecture-fixes` §4, `schema-contract.sql` | One row per service window; a break is a gap between rows; overlapping windows rejected in the service | **Needs team approval** |
 | 4 | `plan.md` specified a pooled connection string "for runtime" while `btree-gist-integration` required an interactive transaction held on one backend session | `plan.md` §5, `plan-database` §1, `technology-stack` §3 | Two named paths — direct URL for transactions, pooled URL for single-statement reads — with an M0 verification gate | **Needs team approval** |
 | 5 | `plan.md` called the custom domain optional and called 3k emails/month plenty, but Resend requires a domain you control and ~100–200 emails/day likely exceeds both free caps | `plan.md` §4/§5 | Sending domain marked required; quota demand estimated from the plan's own booking volume; verification made an M0 gate; budget a paid tier | **Needs team approval** |
@@ -24,7 +24,7 @@ All seven proposed values (finding 2 splits into two decisions) are consolidated
 
 ## What this review deliberately did not change
 
-- **Approved round-1 decisions:** manual staff confirmation, multi-table assignment, 30-day encrypted backup retention, and the near-term 30-minute expiry tier.
+- **Approved round-1 decisions:** manual staff confirmation, multi-table assignment, 30-day encrypted backup retention, and the original 30-minute default.
 - **Internally consistent work:** the GiST exclusion-constraint design, lock ordering, expiry-on-read semantics, the auth model, and the performance budgets. These were read and left alone.
 - **Performance targets:** unchanged, as stated in `recommended-architecture-fixes` §10 D.
 
@@ -46,3 +46,21 @@ These were found during the same review but are not contradictions — they are 
 - `docs/examples/schema-contract-test.sql` was updated for the new `restaurant_config.slot_interval_minutes` column and the new `notification_outbox_pending_idx`; run it against an isolated disposable database using the command in its header.
 - `figures/database-erd.svg` was hand-edited (it is a hand-laid-out figure, not mermaid output) to add the `slot_interval_minutes` row, keeping it consistent with the Mermaid source in `figures/database-erd.md`.
 - Run the harness before M1 sign-off; documentation inspection alone does not establish these guarantees.
+
+## Booking acceptance cases for M0 review
+
+Assume Manila hours of 10 AM to 2 PM and 5 PM to 10 PM daily, with no closures unless specified. Use the same cases in the availability preview and the booking transaction.
+
+| Submission | Requested seating | Expected result |
+|---|---|---|
+| 10 AM | 11:59 AM today | Reject under two hours, even if the slot grid permits it |
+| 10 AM | Noon today | Accept with a 10:30 AM deadline |
+| 8 AM | 10:30 AM today | Reject because expiry would coincide with seating |
+| 8 AM | 11 AM today | Expire at 10:30 AM |
+| 3 PM | 6 PM today | Expire at 5:30 PM after the break |
+| Noon | Noon tomorrow | Exactly 24 hours out, expire at 12:30 PM today |
+| Noon | 1 PM tomorrow | Expire at 9 AM tomorrow |
+| Noon | Noon next week | Expire at noon tomorrow |
+| 8 AM | 11 AM today with a closure until 10:45 AM | Reject because the deadline would fall after seating |
+
+For a party of six, T1 (two seats, A) and T2 (four seats, A) may combine. T1 and T3 (four seats, B) may not. A standalone table with six seats and no group is valid and ranks first. If the only fitting set becomes busy after preview, return a slot conflict and leave no partial assignment.

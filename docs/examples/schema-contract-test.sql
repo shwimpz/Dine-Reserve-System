@@ -42,8 +42,19 @@ BEGIN
     RAISE EXCEPTION 'FAIL singleton';
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
-  INSERT INTO tables (name,capacity) VALUES ('T01',4) RETURNING id INTO t1;
-  INSERT INTO tables (name,capacity) VALUES ('T02',4) RETURNING id INTO t2;
+  INSERT INTO tables (name,capacity,table_group_id) VALUES ('T01',4,'A') RETURNING id INTO t1;
+  INSERT INTO tables (name,capacity,table_group_id) VALUES ('T02',4,'A') RETURNING id INTO t2;
+  BEGIN
+    INSERT INTO tables (name,capacity,table_group_id) VALUES ('BadGroup',2,' ');
+    RAISE EXCEPTION 'FAIL blank table group';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO reservations (party_size,local_date,starts_at,ends_at,created_at,expires_at,idempotency_key)
+      VALUES (2,'2027-01-05',lower(range1),upper(range1),lower(range1) - interval '3 hours',lower(range1),'late-hold');
+    RAISE EXCEPTION 'FAIL expiry at seating';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   INSERT INTO reservations (party_size,local_date,starts_at,ends_at,status,idempotency_key)
     VALUES (4,'2027-01-05',lower(range1),upper(range1),'confirmed','r1') RETURNING id INTO r1;
   INSERT INTO reservations (party_size,local_date,starts_at,ends_at,status,idempotency_key)

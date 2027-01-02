@@ -8,7 +8,7 @@
 | Decision | Approved value |
 |---|---|
 | Reservation confirmation | Manual staff confirmation |
-| Pending reservation expiry | 30 minutes for near-term requests; advance requests follow the proposed two-tier rule below |
+| Pending reservation expiry | Existing 30-minute default. Changes below await approval. |
 | Table assignment | A reservation may occupy multiple physical tables |
 | Backup retention | 30 days |
 
@@ -18,9 +18,9 @@ These close the gaps found while reviewing the plan as a whole. Each is written 
 
 | # | Decision | Proposed value |
 |---|---|---|
-| 1 | Pending expiry for advance requests | Two-tier: `starts_at` within 24 h → `created_at + 30 min`; otherwise `least(created_at + 24 h, starts_at − 4 h)` |
+| 1 | Notice and expiry | Two hours minimum. Apply the reopening and advance rules in [the master plan](../plan.md#reservation-lifecycle-and-confirmation). |
 | 2 | Slot grid | New `restaurant_config.slot_interval_minutes`; last seating = window close − `turn_duration_minutes` |
-| 3 | Table combination selection | Fewest tables → least excess capacity → ascending table name (no section preference in MVP) |
+| 3 | Table combination selection | Compatible groups only for multiple tables. Fewest tables → least excess capacity → ascending table name (no section preference in MVP) |
 | 4 | Operating-hours model | One row per service window; multiple rows per weekday; breaks are gaps between rows |
 | 5 | Runtime DB connections | Direct URL for interactive transactions, pooled URL for single-statement reads, verified at M0 |
 | 6 | Email sending domain and quota | Domain you control is required to send; verify Resend daily/monthly caps and budget a paid tier |
@@ -118,10 +118,9 @@ Availability shown in the browser is advisory and must always be rechecked at su
 
 Add `expires_at timestamptz`, always set server-side. **Proposed two-tier rule (pending team approval at M0):**
 
-- `starts_at` within **24 hours** of submission → `expires_at = created_at + interval '30 minutes'`. This keeps the already-approved 30-minute value exactly where it belongs: imminent, scarce capacity with staff on shift.
-- otherwise → `expires_at = least(created_at + interval '24 hours', starts_at - interval '4 hours')`. Advance requests get up to a day to be confirmed, and no hold survives to within 4 hours of service.
+- Apply [the master plan](../plan.md#reservation-lifecycle-and-confirmation) for the two-hour minimum, after-hours requests and advance deadlines.
 
-Both branches keep `expires_at > created_at`, satisfying `reservations_expiry_after_creation`. Keep the three values (30 min, 24 h, 4 h) as named constants in the reservation service; promote them to `restaurant_config` only if the team wants them tunable. A single fixed 30-minute deadline for every request is rejected: a booking submitted for three weeks out would expire before any staff member could act on it.
+Require `created_at < expires_at < starts_at` on pending requests. Reject an ineligible time before assigning tables.
 
 ### Expiry behavior
 
@@ -150,7 +149,7 @@ Proposed logical schema; adapt names and types to the final Drizzle schema.
 | Table | Core fields | Important rules |
 |---|---|---|
 | `staff_users` | `id` UUID, `user_id` text, `approved_email`, `role`, `is_active`, timestamps | Nullable unique FK to Better Auth `user.id`; normalized unique approved email; role is owner or staff |
-| `tables` | `id`, `name`, `capacity`, `section`, `is_active`, timestamps | capacity > 0; unique table name |
+| `tables` | `id`, `name`, `capacity`, `section`, nullable `table_group_id`, `is_active`, timestamps | capacity > 0; unique table name |
 | `operating_hours` | weekday, open/close times, validity dates | **one row per service window**; multiple rows per weekday are allowed and a break is the gap between them; weekday 0–6; reject overlapping windows for the same weekday and validity range |
 | `closures` | start/end instants, reason, creator | end > start; full or partial closure |
 | `reservations` | guest details, party size, start/end, `local_date`, status, `expires_at` | party size > 0; end > start; valid status |
@@ -170,7 +169,7 @@ Additional rules:
 - Store UTC `timestamptz` instants and retain `local_date` as the Asia/Manila business date.
 - Overnight service windows are defined: `closes_at < opens_at` runs past midnight and belongs to the business date on which the window opens. Test the timezone conversion.
 - Slot generation: candidate starts on the `slot_interval_minutes` grid from each matching service window, with the last seating at `closes_at − turn_duration_minutes`. The full algorithm is in the master plan's availability engine.
-- Table combination selection is deterministic and shared by the advisory preview and the booking transaction: fewest tables, then least excess capacity, then ascending table name. Reject the request when no combination fits rather than returning an empty slot list.
+- Use [the selection rules](../plan.md#3-architecture) in preview and commit. Multiple tables must share a non-null group. Distinguish insufficient compatible capacity from temporary unavailability.
 - Reject overlapping service windows for the same weekday and validity range in the service; the schema cannot express this as a simple constraint, so it needs a service-level test.
 - Create, update, and release table occupancy atomically with reservation state changes.
 - Decide whether pending reservations may be reassigned before confirmation; any reassignment must be transactional and overlap-safe.
@@ -227,7 +226,7 @@ Approved retention: **30 days**.
 - A reservation can be assigned multiple physical tables atomically.
 - No physical table can have overlapping active occupancy, including concurrent booking attempts.
 - Adjacent bookings are allowed when end and start instants match.
-- Pending reservations hold their assigned tables for the duration of their expiry window — 30 minutes when the visit starts within 24 hours, otherwise until the earlier of 24 hours after submission and 4 hours before service — unless staff confirms them.
+- Pending requests occupy tables until confirmation, cancellation or the server deadline in §3. Confirmation retains the assignments.
 - Expiry is deterministic, idempotent, race-safe, and releases all assigned tables.
 - Guest emails distinguish pending acknowledgement from actual confirmation.
 - Every admin operation verifies session, active staff membership, and role server-side.
