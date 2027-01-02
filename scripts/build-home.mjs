@@ -2,7 +2,7 @@
 // only the preview with Preact to stay below the public route's JS budget.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import tailwind from "@tailwindcss/postcss";
 import { build } from "esbuild";
 import postcss from "postcss";
@@ -43,20 +43,33 @@ const css = await postcss([tailwind({ base: resolve("src") })]).process(
   await readFile(from, "utf8"),
   { from },
 );
-await build({
-  stdin: { contents: css.css, loader: "css", resolveDir: resolve("src/app") },
+css.root.walkDecls("font-display", (decl) => {
+  decl.value = "optional";
+});
+const styles = await build({
+  metafile: true,
+  stdin: { contents: css.root.toString(), loader: "css", resolveDir: resolve("src/app") },
   bundle: true,
   external: ["/dining-room.avif"],
   loader: { ".woff2": "file" },
   minify: true,
   outfile: `${dir}/home.css`,
 });
+// Request only the Latin faces used above the fold. Keep the fallback if a
+// font misses first paint so text cannot reflow on slower connections.
+const preloads = Object.keys(styles.metafile.outputs)
+  .filter((path) => path.includes("-latin-wght-") && path.endsWith(".woff2"))
+  .map(
+    (path) =>
+      `<link rel="preload" href="/preview-assets/${basename(path)}" as="font" type="font/woff2" crossorigin>`,
+  )
+  .join("\n");
 await writeFile(
   `${dir}/index.html`,
   `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dine Reserve | Dining preview</title><meta name="robots" content="noindex">
-<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/preview-assets/home.css">
+${preloads}<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/preview-assets/home.css">
 <script defer src="/preview-assets/home.js"></script></head>
 <body><div id="preview">${html}</div></body></html>`,
 );
