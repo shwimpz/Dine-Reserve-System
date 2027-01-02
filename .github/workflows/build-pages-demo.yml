@@ -1,0 +1,65 @@
+name: Build GitHub Pages demo
+on:
+  push:
+    branches: [demo/github-pages-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: npm install --global pnpm@12.31.0
+      - run: pnpm install --frozen-lockfile
+      - name: Generate standalone preview
+        run: |
+          node scripts/build-home.mjs
+          mkdir -p "$RUNNER_TEMP/pages/Dine-Reserve-System/preview-assets"
+          site="$RUNNER_TEMP/pages/Dine-Reserve-System"
+          cp public/preview-assets/home.js public/preview-assets/home.css public/preview-assets/*.woff2 "$site/preview-assets/"
+          cp public/icon.svg public/dining-room.avif "$site/"
+          sed -e 's|href="/icon.svg"|href="./icon.svg"|' -e 's|"/preview-assets/|"./preview-assets/|g' public/preview-assets/index.html > "$site/index.html"
+          sed -i 's|/dining-room.avif|../dining-room.avif|g' "$site/preview-assets/home.css"
+          touch "$site/.nojekyll"
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Verify demo at repository subpath
+        run: |
+          python3 -m http.server 3118 --bind 127.0.0.1 --directory "$RUNNER_TEMP/pages" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          node --input-type=module <<'JS'
+          import { chromium } from '@playwright/test';
+          const browser = await chromium.launch();
+          try {
+            const page = await browser.newPage();
+            const failures = [];
+            page.on('response', r => { if (r.status() >= 400) failures.push(r.url()); });
+            page.on('pageerror', e => failures.push(String(e)));
+            await page.goto('http://127.0.0.1:3118/Dine-Reserve-System/');
+            await page.getByRole('button', { name: 'Find a table' }).click();
+            await page.getByRole('heading', { name: 'Sample times' }).waitFor();
+            await page.getByRole('button', { name: 'Back to search' }).click();
+            await page.getByRole('button', { name: 'Dining info' }).click();
+            await page.getByRole('heading', { name: 'Dining info' }).waitFor();
+            if (failures.length) throw new Error(failures.join('\n'));
+          } finally {
+            await browser.close();
+          }
+          JS
+      - name: Create static publishing branch
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/publish"
+          cd "$RUNNER_TEMP/publish"
+          git switch --orphan gh-pages
+          cp -a "$RUNNER_TEMP/pages/Dine-Reserve-System/." .
+          git add --all
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish Dine Reserve educational demo"
+          git push origin HEAD:refs/heads/gh-pages
