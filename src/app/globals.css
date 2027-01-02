@@ -1,0 +1,263 @@
+@import "tailwindcss";
+@import "@fontsource-variable/dm-sans";
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/fraunces/wght-italic.css";
+@theme inline {
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+}
+:root {
+  --primary: #a84326;
+  --primary-foreground: white;
+}
+body {
+  font-family: "DM Sans Variable", sans-serif;
+  background: #211610;
+  color: #fff9ed;
+}
+main {
+  min-height: 100svh;
+  background:
+    linear-gradient(90deg, #170d08e0, #1c0d0599 62%, #1c0d0566),
+    linear-gradient(0deg, #170f09ad, transparent 60%),
+    url(/dining-room.avif) center / cover;
+  display: flex;
+  flex-direction: column;
+  padding: 0 7vw;
+}
+header,
+.brand,
+.location,
+.details,
+form,
+label,
+ul {
+  display: flex;
+  align-items: center;
+}
+header {
+  justify-content: space-between;
+  padding: 26px 0;
+  border-bottom: 1px solid #ffffff42;
+}
+.brand,
+h1,
+h2 {
+  font-family: "Fraunces Variable", Georgia, serif;
+  letter-spacing: -0.045em;
+}
+.brand {
+  font-size: 27px;
+  gap: 12px;
+}
+.details {
+  gap: 9px;
+  padding: 10px 0;
+  font-size: 15px;
+}
+button,
+select,
+input {
+  cursor: pointer;
+}
+.details:hover {
+  text-decoration: underline;
+}
+section {
+  margin: auto 0;
+  padding: 60px 0 80px;
+}
+.location {
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-size: 12px;
+  font-weight: 650;
+  gap: 9px;
+}
+h1 {
+  font-size: clamp(60px, 7.7vw, 116px);
+  line-height: 1.02;
+  margin: 23px 0;
+  font-weight: 410;
+}
+em {
+  color: #ffc598;
+  font-weight: 370;
+}
+.intro {
+  font-size: clamp(17px, 1.55vw, 23px);
+}
+form,
+dialog {
+  background: #fffaf2;
+  color: #281d14;
+  border-radius: 20px;
+}
+form {
+  max-width: 975px;
+  margin-top: 42px;
+  padding: 14px;
+  box-shadow: 0 10px 32px #160c0526;
+}
+label {
+  position: relative;
+  flex: 1;
+  padding: 5px 2vw;
+  gap: 14px;
+}
+label:first-child {
+  flex: 1.28;
+}
+label:not(:first-child) {
+  border-left: 1px solid #dbd2c7;
+}
+label svg:first-child {
+  color: #a84326;
+  stroke-width: 1.6;
+}
+label svg:last-of-type {
+  width: 16px;
+  margin-left: auto;
+}
+span {
+  font-size: 13px;
+  color: #705c50;
+}
+strong {
+  display: block;
+  color: #281d14;
+  font-weight: 650;
+  font-size: 17px;
+  white-space: nowrap;
+}
+select,
+input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+label:focus-within,
+button:focus-visible {
+  outline: 3px solid #e38e54;
+  outline-offset: 3px;
+}
+form button[type="submit"] {
+  min-height: 66px;
+}
+.notice {
+  margin-top: 17px;
+  font-size: 14px;
+  color: #f7eade;
+}
+dialog {
+  margin: auto;
+  width: min(92vw, 440px);
+  padding: 32px;
+}
+dialog::backdrop {
+  background: #160b06ae;
+}
+h2 {
+  font-size: 34px;
+}
+dialog p,
+ul {
+  margin: 17px 0;
+}
+.close {
+  position: absolute;
+  right: 17px;
+  top: 17px;
+  padding: 6px;
+}
+ul {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+li {
+  background: #f6e4d6;
+  border-radius: 7px;
+  padding: 9px;
+  font-size: 14px;
+  font-weight: 600;
+}
+@media (max-width: 980px) {
+  main {
+    background-color: #1309033d;
+    background-blend-mode: multiply;
+    padding: 0 5vw;
+  }
+  label {
+    gap: 8px;
+    padding: 5px 1.3vw;
+  }
+  strong {
+    font-size: 15px;
+  }
+}
+@media (max-width: 800px) {
+  header {
+    padding: 15px 0;
+  }
+  .brand {
+    font-size: 21px;
+    gap: 6px;
+  }
+  .details {
+    font-size: 14px;
+  }
+  section {
+    padding: 42px 0;
+  }
+  h1 {
+    font-size: clamp(38px, 11.8vw, 76px);
+  }
+  form {
+    margin-top: 25px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 0;
+  }
+  label {
+    padding: 3px 8px;
+  }
+  form button[type="submit"],
+  label:first-child {
+    grid-column: 1 / -1;
+  }
+  label:first-child {
+    border-bottom: 1px solid #dbd2c7;
+    padding-bottom: 13px;
+  }
+  label:nth-child(2) {
+    border: 0;
+  }
+  label svg:first-child {
+    width: 19px;
+  }
+  form button[type="submit"] {
+    min-height: 52px;
+  }
+  .notice {
+    font-size: 13px;
+    text-wrap: balance;
+    text-align: center;
+  }
+}
+@media (max-width: 380px) {
+  label svg:last-of-type {
+    display: none;
+  }
+  label {
+    padding: 3px;
+  }
+}
+/* Reveal the native date segments while navigating them by keyboard. */
+input[type="date"]:focus-visible {
+  opacity: 1;
+  padding: 8px;
+  color: #281d14;
+  background: #fffaf2;
+}

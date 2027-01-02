@@ -1,0 +1,16 @@
+.env*
+.vercel
+.next
+*.log
+coverage
+test-results
+playwright-report
+node_modules
+.git
+.github
+docs
+figures
+plan*.md
+AGENTS.md
+.next-preview
+public/preview-assets
