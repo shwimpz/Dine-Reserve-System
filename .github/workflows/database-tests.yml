@@ -46,3 +46,46 @@ jobs:
           docker exec -u postgres "${{ job.services.postgres.id }}"
           psql -X -v ON_ERROR_STOP=1 -d dine_test
           -f /tmp/examples/btree-gist-demo.sql
+
+  migrations:
+    name: Apply and test Drizzle migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: dine_test
+          POSTGRES_PASSWORD: disposable-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d dine_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: npm install --global pnpm@12.31.0
+      - run: pnpm install --frozen-lockfile
+      - name: Configure disposable connection settings
+        run: |
+          echo 'MIGRATOR_URL=postgresql://postgres:disposable-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dine_test' >> "$GITHUB_ENV"
+          echo 'DATABASE_URL_DIRECT=postgresql://dine_app:disposable-runtime-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dine_test' >> "$GITHUB_ENV"
+      - name: Provision disposable runtime role
+        run: >-
+          docker exec -u postgres "${{ job.services.postgres.id }}"
+          psql -X -v ON_ERROR_STOP=1 -d dine_test
+          -c "CREATE ROLE dine_app LOGIN PASSWORD 'disposable-runtime-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;"
+      - run: pnpm db:check
+      - run: pnpm db:migrate
+      - run: pnpm test:db
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm db:seed
+      - run: pnpm test:db
