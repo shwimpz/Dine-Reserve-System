@@ -25,7 +25,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pages/Dine-Reserve-System/preview-assets"
           site="$RUNNER_TEMP/pages/Dine-Reserve-System"
           cp public/preview-assets/home.js public/preview-assets/home.css public/preview-assets/*.woff2 "$site/preview-assets/"
-          cp public/icon.svg public/dining-room.avif "$site/"
+          cp src/app/icon.svg public/dining-room.avif "$site/"
           sed -e 's|href="/icon.svg"|href="./icon.svg"|' -e 's|"/preview-assets/|"./preview-assets/|g' public/preview-assets/index.html > "$site/index.html"
           sed -i 's|/dining-room.avif|../dining-room.avif|g' "$site/preview-assets/home.css"
           touch "$site/.nojekyll"
@@ -35,6 +35,7 @@ jobs:
           python3 -m http.server 3118 --bind 127.0.0.1 --directory "$RUNNER_TEMP/pages" &
           server=$!
           trap 'kill "$server"' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:3118/Dine-Reserve-System/ >/dev/null 2>&1 && break; sleep 1; done
           node --input-type=module <<'JS'
           import { chromium } from '@playwright/test';
           const browser = await chromium.launch();
